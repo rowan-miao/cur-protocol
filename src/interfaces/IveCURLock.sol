@@ -19,6 +19,7 @@ interface IveCURLock {
     function getRemainingTime(address user) external view returns (uint256);
     function getBonus(address user) external view returns (uint256);
     function isLocked(address user) external view returns (bool);
+    function getLockEndTime(address user) external view returns (uint256);
     function paused() external view returns (bool);
 
     event Locked(address indexed user, uint256 duration, uint256 bonusFactor, uint256 endTime);

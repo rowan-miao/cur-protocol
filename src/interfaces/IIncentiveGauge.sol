@@ -17,6 +17,11 @@ interface IIncentiveGauge {
     function getRemainingRewards() external view returns (uint256);
     function getCurrentEmissionRate() external view returns (uint256);
     function getUserAmount(address user) external view returns (uint256);
+    function getExpiryQueueStatus()
+        external
+        view
+        returns (uint256 queueLength, uint256 nextExpiryTime, bool hasPendingExpiry);
+    function checkpoint(uint256 maxSteps) external;
     function flushIdleRewards() external;
     function paused() external view returns (bool);
 
@@ -28,4 +33,7 @@ interface IIncentiveGauge {
     event EarlyUnlockExecuted(address indexed user, uint256 penalty, uint256 oldWeight, uint256 newWeight);
     event EmergencyWithdrawn(address indexed user, uint256 amount);
     event IdleRewardsFlushed(uint256 amount);
+    event RewardsConfiscated(address indexed user, uint256 pendingReward);
+    event ExpiryEventInvalidated(address indexed user, uint256 newVersion);
+    event Checkpointed(address indexed caller, uint256 processedSteps, uint256 remainingQueueLength);
 }

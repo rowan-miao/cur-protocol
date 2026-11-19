@@ -9,7 +9,6 @@ interface IsCUR {
     function mint(address to, uint256 CURAmount) external returns (uint256);
     function redeem(address from, uint256 sCURAmount) external returns (uint256);
     function updateExchangeRate(uint256 additionalCUR) external returns (uint256);
-    function emergencyRedeem(address from, uint256 sCURAmount) external returns (uint256);
     function getExchangeRate() external view returns (uint256);
     function addMinter(address minter) external;
     function removeMinter(address minter) external;
