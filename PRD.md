@@ -76,7 +76,6 @@ CUR Staking Protocol 是一个基于加权 Compound Index 模型的去中心化�
 | unbindNFT | 用户解绑NFT的操作 |
 | getReward | 用户领取激励矿池中已累积且可领取的 CUR 通胀奖励的操作 |
 
-
 ---
 
 ## 4. 需求优先级与分期规划
@@ -101,6 +100,7 @@ CUR Staking Protocol 是一个基于加权 Compound Index 模型的去中心化�
 | 收入反哺 | RevenueRebatePool | P1 | 第1期 | CURToken, sCUR, CURStaking, IncentiveGauge |
 
 ---
+
 ## 5. 功能详述（产品视角）
 
 ### 5.1 流动性质押凭证（sCUR）
@@ -191,26 +191,53 @@ CURStaking 是用户质押 CUR 和赎回 CUR 的主要入口，负责协调 CUR 
 |---|---|---|
 | 领取奖励（`getReward`） | 领取累积的 CUR 通胀奖励 | 有可领取奖励 |
 | 查看奖励 | 查询待领取奖励 | — |
-
+| checkpoint | 处理过期事件、清理 backlog | — |
+| flushIdleRewards | 把空闲奖励转入返还池 | — |
 
 #### 5.3.3 业务规则
+
+**状态更新时机说明**
+- amount：deposit / withdraw / emergency 时立即更新
+- weight（用户侧）：
+  - deposit / lock：立即更新
+  - unlock / earlyUnlock / withdraw：延迟更新，需 checkpoint 处理事件后才变
+  - emergencyWithdraw：userInfo.weight 立即清零，但 totalWeight 延迟减
+- totalWeight（全局）：所有路径都延迟更新，靠 checkpoint 驱动
+- 队列有 backlog 时：deposit / getReward / executeLock 被阻塞；withdraw 不阻塞
 
 **奖励来源**
 - CUR 通胀奖励按预设的 4 年释放计划产出
 - 释放速率逐年递减（第 1 年 1500 万，第 2 年 1200 万，第 3 年 800 万，第 4 年 500 万）
 
+**权重生效时机**
+- 存入：立即以 1.0x 计入权重
+- 锁仓：立即按加成系数提升权重，并登记过期时间
+- 锁过期：不自动降权，需经 checkpoint 处理后才回落到 1.0x；处理前即使过期也无法继续按加成权重领奖
+- 取出：质押数量立即扣减，权重扣减延迟到 checkpoint 处理（保证历史奖励结算正确）
+
 **奖励分配**
 - 按用户权重占全网总权重的比例分配
 - 权重 = 质押 sCUR 数量 × 加成系数
-- 加成系数由锁仓时长决定（1.0x ~ 2.5x）
+- 加成系数随锁仓时长递增（30 天 1.15x → 180 天 1.65x → 365 天 2.0x → 730 天 2.5x）。默认可锁时长上限较短，绑定合格 NFT 后可解锁更长锁仓周期，最高 2.5x
 
 **领取方式**
 - 手动领取，奖励以 CUR 形式直接发放到钱包
 - 不自动复利
 
-**权重变化**
-- 所有权重变化（存入、取出、锁仓、解锁）在下次结算后生效
-- 不回溯历史区间
+**奖励没收**
+- 正常领取/到期解锁：奖励全额归用户
+- 早期解锁：未领取的累积奖励全部没收，转入收入返还池；同时按剩余锁仓时长扣罚金
+- 紧急退出：未领取的累积奖励全部没收，转入收入返还池；同时扣罚金
+- 锁到期后正常解锁不受影响
+
+**过期结算与领奖**
+- 锁过期后权重不会自动下降，需经 checkpoint 处理过期事件后才回落
+- 存在未处理的过期事件时，领取奖励会被暂时阻塞（任何人可调用 checkpoint 清理，无需许可）
+- 本金退出（取出质押）不受 backlog 影响，始终可用
+
+**权重生效时机**
+- 存入/锁仓立即生效；取出/解锁的权重变更延迟到 checkpoint 处理；过期瞬间按"加成权重结算到期、1.0x 结算之后"的两阶段方式避免过度领取。
+
 
 #### 5.3.4 用户价值
 
@@ -265,6 +292,10 @@ CURStaking 是用户质押 CUR 和赎回 CUR 的主要入口，负责协调 CUR 
 - **收益罚没**：未领取的 CUR 奖励 100% 没收，转入收入池
 - **权益重置**：加成系数重置为 1.0x
 - **NFT 释放**：解除 NFT 绑定，NFT 恢复自由状态
+
+**锁仓期仓位冻结规则：**
+- 为保证全网权重计算与历史奖励结算的绝对精确，用户在发起锁仓承诺后，其质押在 IncentiveGauge 中的 sCUR 数量将被完全冻结。
+- 在锁仓期结束前，用户禁止在 Gauge 中增加或减少质押数量。若用户有调整仓位的需求，必须通过 veCURLock.earlyUnlock() 提前解除锁仓（并支付相应罚金）后，方可进行仓位的自由增减。
 
 #### 5.4.5 用户价值
 
@@ -690,7 +721,7 @@ Scenario: 用户成功正常解锁
   And  veCURLock 的 totalLocked 减少 1000
   And  触发 Unlocked(alice, 1000) 事件
   And  incentiveGauge.executeUnlock(alice) 被调用
-  And  gauge 中 alice 的权重重置为 userInfo.amount × 1.0e18 / PRECISION
+  Then gauge 中 alice 的 weight 仍为 1150（未变化）
   And  触发 UnlockExecuted(alice) 事件
   And  如果用户绑定了 NFT，则解除绑定，触发 NFTUnbound 事件
 
@@ -704,11 +735,43 @@ Scenario: 用户未锁仓时调用解锁
   Given 用户 alice 没有锁仓
   When 用户 alice 调用 unlock()
   Then 交易回滚，错误 NotLocked
+
+Scenario: checkpoint 处理锁过期后 weight 降回 1.0x
+  Given 上述 unlock 已执行，weight 仍为 1150
+  When 任何人调用 checkpoint(50) 处理 LockExpiry 事件
+  Then gauge 中 alice 的 weight 降为 userInfo.amount（1000）
+  
+Scenario: 锁仓自然到期但用户尚未主动 unlock
+  Given alice 已锁仓 1000 sCUR 30 天
+  And  锁仓结束时间已经到达
+  And  alice 尚未调用 unlock()
+  Then veCURLock.isLocked(alice) 仍然为 true
+  And  veCURLock.getBonus(alice) 返回 1.0e18
+  And  alice 仍然不能 deposit 或 withdraw
+  And  alice 仍然不能再次 lock
+
+Scenario: 自然到期后处理 LockExpiry 事件
+  Given alice 的锁仓已经自然到期
+  And  LockExpiry 事件尚未处理
+  When 任何人调用 checkpoint(50)
+  Then alice 的 Gauge 权重从 Boost 权重降为 1.0x
+  And  alice 的 userInfo.amount 不变
+  And  alice 的锁仓状态仍然为 true
+
+Scenario: 自然到期后主动 unlock
+  Given alice 的锁仓已经自然到期
+  And  LockExpiry 事件已经处理
+  When alice 调用 unlock()
+  Then alice 的锁仓状态变为 false
+  And  veCURLock 的 totalLocked 减少对应本金
+  And  Gauge 的 userInfo.weight 不变
+  And  alice 可以重新 deposit 或 withdraw
 ```
+
 ### 6.7 提前解锁（earlyUnlock）
 
 ```gherkin
-Scenario: 用户成功提前解锁（产生惩罚，无需绑定 NFT）
+Scenario: 用户成功提前解锁
   Given 用户 alice 已锁仓 1000 sCUR 30 天
   And  锁仓已过 15 天（剩余 15 天）
   And  用户 alice 没有绑定 NFT
@@ -718,12 +781,19 @@ Scenario: 用户成功提前解锁（产生惩罚，无需绑定 NFT）
   And  计算惩罚金额为 1000 × 50% × (15/30) = 250 sCUR
   And  触发 EarlyUnlocked(alice, 1000, 250) 事件
   And  incentiveGauge.executeEarlyUnlock(alice, 250) 被调用
-  And  gauge 中 alice 的 depositedGauge 减少 250
-  And  gauge 中 alice 的 pendingRewards 被清零并转入 RevenueRebatePool
-  And  gauge 调用 sCUR.burnGaugePenalty(250)，烧掉 gauge 的 250 sCUR，并算出等值 CUR
-  And  gauge 调用 CURStaking.executePenalty，将等值 CUR 转入 RevenueRebatePool
-  And  gauge 中 alice 的权重重置为 (1000 - 250) × 1.0e18 / PRECISION
+  And  gauge 中 alice 的 userInfo.amount 立即减少 250（1000 → 750）
+  And  gauge 中 alice 的 userInfo.weight 暂时保持 1150
+  And  gauge 的 totalWeight 暂时不变
+  And  历史本金和历史权重暂时不变
+  And  lockVersion 增加，旧 LockExpiry 事件失效
+  And  一个 EarlyUnlock 事件被推入 expiry 队列
   And  触发 EarlyUnlockExecuted 事件
+  When 任何人调用 checkpoint(50) 处理 EarlyUnlock 事件
+  Then gauge 中 alice 的 userInfo.weight 降为 750
+  And  gauge 的 totalWeight 减少 400
+  And  alice 的 pendingRewards 被清零
+  And  对应 CUR 被转入 RevenueRebatePool
+  And  触发 RewardsConfiscated(alice, amount) 事件
 
 Scenario: 用户绑定了 NFT 并提前解锁（额外解绑 NFT）
   Given 用户 alice 已锁仓 1000 sCUR 365 天，且绑定了中级 NFT
@@ -739,6 +809,19 @@ Scenario: 用户提前解锁时锁仓已到期
   And  锁仓已到期（时间已过 30 天）
   When 用户 alice 调用 earlyUnlock()
   Then 交易回滚，错误 AlreadyExpired
+
+Scenario: 早期解锁没收未领取奖励
+  Given 用户 alice 已锁仓 180 天
+  And  时间过去 90 天，alice 已累积 pendingRewards = 50 CUR
+  When 用户 alice 调用 earlyUnlock()
+  Then alice 的 pendingRewards 暂时保留
+  And  50 CUR 暂时不转入 RevenueRebatePool
+  And  EarlyUnlock 事件进入 expiry 队列
+  When 任何人调用 checkpoint(50) 处理 EarlyUnlock 事件
+  Then alice 的 pendingRewards 被清零
+  And  50 CUR 被转入 RevenueRebatePool
+  And  触发 RewardsConfiscated(alice, 50) 事件
+  And  用户 alice 实际收到 0 CUR 的奖励
 
 Scenario: 用户未锁仓时调用提前解锁
   Given 用户 alice 没有锁仓
@@ -794,20 +877,51 @@ Scenario: 锁仓到期后拖延领取奖励，权重自动降级
   And  时间已经过去 31 天（锁仓已自然到期）
   When 用户 alice 直接调用 getReward()
   Then 奖励正常发放到 alice 钱包
-  And  gauge 内部触发 _updateWeight，alice 的权重自动降级为 1.0x
+  And  getReward 内部调用 _checkpointGlobal，处理 LockExpiry 事件后 weight 降为 1.0x
   And  该用户后续不再享受高权重分红
+
+Scenario: EarlyUnlock 事件未处理时禁止领取奖励
+  Given 用户 alice 已执行 earlyUnlock()
+  And  EarlyUnlock 事件仍在 expiry 队列中
+  When 用户 alice 调用 getReward()
+  Then 交易回滚，错误 CheckpointRequired
+  And  alice 不能领取尚未完成罚没处理的奖励
+  When 任何人调用 checkpoint(50) 处理 EarlyUnlock 事件
+  Then alice 的 pendingRewards 被没收
+  And  用户 alice 可以正常领取后续产生的奖励
+
+Scenario: 锁仓到期后拖延领取奖励，权重自动降级（少量积压）
+  Given 用户 alice 锁仓 30 天，且时间已过 31 天（锁仓已自然到期）
+  And  系统中存在少量到期事件（未超过单次 Checkpoint 上限）
+  When 用户 alice 直接调用 getReward()
+  Then 系统自动触发内部 Checkpoint，处理 alice 的到期事件
+  And  奖励正常发放到 alice 钱包
+  And  gauge 中 alice 的权重自动降级为 1.0x
+
+Scenario: 大量积压导致无法自动清理时，领取奖励被拦截
+  Given 用户 alice 锁仓 30 天，且时间已过 31 天（已到期）
+  And  系统中存在大量尚未处理的到期事件（超过单次 Checkpoint 上限，如 >50 个）
+  When 用户 alice 直接调用 getReward()
+  Then 交易回滚，错误 CheckpointRequired
+
+Scenario: 手动 Checkpoint 清理积压后，用户可以正常领取奖励
+  Given 用户 alice 锁仓已到期，且队列中存在大量积压事件
+  When 任何人调用 checkpoint(50) 多次，直到 getExpiryQueueStatus 显示无 pending 事件
+  Then 系统按时间顺序处理所有到期事件，所有用户权重降级
+  When 用户 alice 再次调用 getReward()
+  Then 奖励正常发放到 alice 钱包
+
 ```
 
 ### 6.9 存入矿池(deposit)
 
 ```gherkin
-
 Scenario: CURStaking 成功调用 deposit
-  Given 用户 alice 已质押 1000 CUR
-  And  用户 alice 已通过 enterGauge 将 600 sCUR 转入 gauge
-  When CURStaking 调用 gauge.deposit(alice, 600)
+  Given 用户 alice 在 staking 中持有 600 sCUR
+  And  gauge 中 alice 当前存款为 0
+  When CURStaking 将 600 sCUR 转入 gauge 并调用 gauge.deposit(alice, 600)
   Then gauge 中 alice 的 userInfo.amount = 600
-  And  gauge 的 totalWeight 增加 600 × bonus / PRECISION
+  And  gauge 的 totalWeight 增加 600（1.0x，无加成）
   And  触发 Deposit(alice, 600) 事件
 
 Scenario: 非 CURStaking 调用 deposit
@@ -819,12 +933,10 @@ Scenario: deposit 数量为 0
   Given CURStaking 调用 gauge.deposit(alice, 0)
   Then 交易回滚，错误 ZeroAmount
 
-Scenario: 用户已锁仓，deposit 后权重按 bonus 计算
-  Given 用户 alice 已锁仓 30 天（bonus = 1.15e18）
-  And  gauge 中 alice 的 userInfo.amount = 0
+Scenario: 用户已锁仓，无法存入
+  Given 用户 alice 已锁仓 30 天
   When CURStaking 调用 gauge.deposit(alice, 1000)
-  Then gauge 中 alice 的 userInfo.amount = 1000
-  And  gauge 中 alice 的权重 = 1000 × 1.15e18 / PRECISION = 1150
+  Then 交易回滚，错误 DepositWhileLocked
 
 Scenario: 用户未锁仓，deposit 后权重按 1.0x 计算
   Given 用户 alice 未锁仓（bonus = 1.0e18）
@@ -832,11 +944,23 @@ Scenario: 用户未锁仓，deposit 后权重按 1.0x 计算
   Then gauge 中 alice 的 userInfo.amount = 1000
   And  gauge 中 alice 的权重 = 1000
 
-Scenario: 用户多次 deposit
-  Given 用户 alice 已质押 1000 CUR
+Scenario: 用户多次 deposit（未锁仓、无 backlog）
+  Given 用户 alice 已通过 enterGauge 将 sCUR 转入 gauge
+  And  alice 未锁仓（veLock.isLocked = false）
+  And  队列中无待处理的过期事件（无 backlog）
+  And  gauge 未暂停
   When CURStaking 调用 gauge.deposit(alice, 400)
   And  CURStaking 调用 gauge.deposit(alice, 300)
   Then gauge 中 alice 的 userInfo.amount = 700
+  And  gauge 中 alice 的 userInfo.weight = 700（未锁仓，1.0x）
+  And  gauge 的 totalWeight = 700
+  And  alice 的 currentPositionId 仍为 1（复用同一仓位，未新建）
+  And  触发两次 Deposit(alice, 400) 和 Deposit(alice, 300) 事件
+
+Scenario: 队列有积压时，deposit 被拦截
+  Given 队列中存在未处理的到期事件（backlog）
+  When CURStaking 调用 gauge.deposit(alice, 1000)
+  Then 交易回滚，错误 CheckpointRequired
 
 Scenario: deposit 时结算历史奖励
   Given 用户 alice 在 gauge 中有 1000 sCUR
@@ -855,7 +979,24 @@ Scenario: 合约暂停时 deposit
   Given gauge 已暂停
   When CURStaking 调用 gauge.deposit(alice, 1000)
   Then 交易回滚（whenNotPaused 拦截）
+
+Scenario: withdraw 后再次 deposit 正常累加
+  Given alice 在 gauge 中有 1000 sCUR
+  When CURStaking 调用 gauge.withdraw(alice, 400)
+  And  任何人调用 checkpoint(50) 处理 WeightRemoval
+  And  CURStaking 调用 gauge.deposit(alice, 200)
+  Then gauge 中 alice 的 userInfo.amount = 800
+  And  gauge 中 alice 的 userInfo.weight = 800
+
+Scenario: 历史仓位尚未关闭时禁止创建新仓位
+  Given alice 曾经执行全额 withdraw 或 earlyUnlock
+  And  对应的历史事件尚未被 checkpoint 处理
+  And  alice 的 userInfo.amount 已经为 0
+  When CURStaking 调用 gauge.deposit(alice, 100)
+  Then 交易回滚
+  And  不允许创建新的 Position
   ```
+
 ### 6.10 从矿池取出(withdraw)
 
 ```gherkin
@@ -864,7 +1005,7 @@ Scenario: CURStaking 成功调用 withdraw
   When CURStaking 调用 gauge.withdraw(alice, 600)
   Then gauge 中 alice 的 userInfo.amount = 0
   And  600 sCUR 从 gauge 转回 alice
-  And  gauge 的 totalWeight 减少 600 × bonus / PRECISION
+  And  gauge 的 totalWeight 此刻不变（延迟到 checkpoint 处理 WeightRemoval 后才减少）
   And  触发 Withdraw(alice, 600) 事件
 
 Scenario: 非 CURStaking 调用 withdraw
@@ -887,11 +1028,18 @@ Scenario: 用户部分 withdraw
   Then gauge 中 alice 的 userInfo.amount = 350
   And  250 sCUR 从 gauge 转回 alice
 
-Scenario: withdraw 后权重正确更新
-  Given 用户 alice 在 gauge 中有 1000 sCUR，bonus = 1.15e18，权重 = 1150
+Scenario: withdraw 后权重延迟更新
+  Given alice 有 1000 sCUR，bonus = 1.15e18，权重 = 1150
   When CURStaking 调用 gauge.withdraw(alice, 500)
   Then gauge 中 alice 的 userInfo.amount = 500
-  And  gauge 中 alice 的权重 = 500 × 1.15e18 / PRECISION = 575
+  And gauge 中 alice 的 weight 仍为 1150
+  And gauge 的 totalWeight 仍为 1150
+
+Scenario: withdraw 后经 checkpoint 处理，权重正确更新
+  Given 上述 withdraw 已执行
+  When 任何人调用 checkpoint(50)
+  Then gauge 中 alice 的 weight 降为 575
+  And gauge 的 totalWeight 减少 575
 
 Scenario: withdraw 时结算历史奖励
   Given 用户 alice 在 gauge 中有 1000 sCUR
@@ -906,11 +1054,33 @@ Scenario: withdraw 时刷新闲置奖励
   Then accumulatedIdleRewards 被转入 revenueRebatePool
   And  触发 IdleRewardsFlushed 事件
 
-Scenario: 合约暂停时 withdraw 依然成功（审计修复点）
+Scenario: 队列有积压时，withdraw 仍可执行（本金优先）
+  Given 用户 alice 在 gauge 中有 1000 sCUR
+  And  队列中存在尚未处理的到期事件（backlog）
+  When CURStaking 调用 gauge.withdraw(alice, 1000)
+  Then 交易成功，1000 sCUR 转回用户
+  And  withdraw 内部会自动尝试 checkpoint（最多处理 50 个事件）
+
+Scenario: 合约暂停时 withdraw 依然成功
   Given gauge 已暂停
+  And  队列中无待处理的到期事件（已通过 checkpoint 清理）
   When CURStaking 调用 gauge.withdraw(alice, 1000)
   Then 交易成功，不会回滚
   And  1000 sCUR 成功转回用户
+
+Scenario: 全额 withdraw 后历史 Position 延迟关闭
+  Given alice 有 1000 sCUR，权重为 1150
+  When CURStaking 调用 gauge.withdraw(alice, 1000)
+  Then userInfo.amount 立即变为 0
+  And userInfo.weight 仍为 1150
+  And totalWeight 仍为 1150
+  And Position 暂时未关闭
+  When 任何人调用 checkpoint(50) 处理 WeightRemoval 事件
+  Then userInfo.weight 变为 0
+  And totalWeight 减少 1150
+  And 历史本金和权重变为 0
+  And Position.isClosed 变为 true
+
 ```
 
 ### 6.11 领取空投（Claim）
@@ -973,6 +1143,46 @@ Scenario: Owner 存入 CUR
   When Owner 调用 deposit(10000)
   Then 合约 CUR 余额增加 10000
   And  触发 Deposited(10000) 事件
+```
+
+### 6.12 全局检查点（Checkpoint）与 紧急退出
+
+```gherkin
+Scenario: 任何人可以调用 checkpoint 清理到期队列
+  Given 队列中有已到期的锁仓事件
+  When 任何人（包括普通用户或 Keeper）调用 checkpoint(20)
+  Then 系统按时间顺序处理最多 20 个到期事件
+  And  触发对应的事件失效与降权逻辑
+
+Scenario: Checkpoint 参数越界
+  When 用户调用 checkpoint(0) 或 checkpoint(51)
+  Then 交易回滚，错误 InvalidCheckpointLimit
+
+Scenario: 紧急退出——本金立即退还，历史权重延迟清理
+  Given 用户 alice 在矿池中有 1000 sCUR，锁仓权重为 1.15x
+  When CURStaking 处于暂停状态，且 alice 调用 emergencyWithdraw()
+  Then alice 的本金（sCUR）立即退还至钱包
+  And  alice 的 userInfo.amount 立即清零
+  And  alice 的 userInfo.weight 暂时保持 1150
+  And  positionInfo.accountedAmount 暂时保持 1000
+  And  positionInfo.accountedWeight 暂时保持 1150
+  And  totalWeight 此刻不减少
+  And  一个 EmergencyRemoval 事件被推入 expiry 队列
+
+Scenario: 紧急退出事件被 Checkpoint 清算
+  Given 用户 alice 已执行紧急退出
+  When 任何人调用 checkpoint(20) 处理 EmergencyRemoval 事件
+  Then alice 的 userInfo.weight 变为 0
+  And  totalWeight 减少 1150
+  And  positionInfo.accountedAmount 变为 0
+  And  positionInfo.accountedWeight 变为 0
+  And  Position.isClosed 变为 true
+
+Scenario: 紧急退出没收未领取奖励
+  Given 用户 alice 在 gauge 中有 1000 sCUR 且累积了 pendingRewards = 50 CUR
+  When alice 在暂停状态下调用 emergencyWithdraw()
+  Then 50 CUR 被转入 RevenueRebatePool
+  And  触发 RewardsConfiscated(alice, 50) 事件
 ```
 ---
 
@@ -1225,7 +1435,6 @@ userInfo.pendingRewards = 0;
 curToken.safeTransfer(msg.sender, reward);
 ```
 
-
 ### 7.6 提前解锁罚没公式
 
 **剩余锁仓比例：**
@@ -1296,9 +1505,19 @@ $$
 curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 ```
 
-# 8. 非功能需求
+### 7.9 无人质押期间的排放处理（Idle Rewards）
 
-## 8.1 安全要求
+当协议处于启动初期，或全网质押量归零（`totalWeight == 0`）时，Gauge 矿池依然会按照既定的 4 年释放计划产出 CUR 通胀。
+为了防止这部分通胀被后续的投机者（如闪电贷用户）恶意狙击并独吞，协议采用以下机制：
+- 1. 当 `totalWeight == 0` 时，产生的奖励不会累加到 `rewardPerToken`，而是暂存于 `accumulatedIdleRewards`。
+- 2. 在任何用户触发质押、领取奖励或主动调用 `flushIdleRewards()` 时，这些闲置奖励将被100% 无条件转移至 `RevenueRebatePool`（协议收入反哺池）。
+- 3. 进入反哺池后，这笔 CUR 将作为真实收益注入 `CURStaking`，用于提升 `sCUR` 的兑换率，最终惠及全网的 `sCUR` 持有者。
+
+----
+
+## 8. 非功能需求
+
+### 8.1 安全要求
 
 | 要求 | 说明 |
 |---|---|
@@ -1308,7 +1527,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 防时间操纵 | 奖励分配基于累积模型，不依赖单次时间点 |
 | 防除零错误 | 所有除法运算确保分母非零 |
 
-## 8.2 可用性要求
+### 8.2 可用性要求
 
 | 要求 | 说明 |
 |---|---|
@@ -1327,7 +1546,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 奖励处理 | 未领取奖励全部清零（放弃） |
 | 触发事件 | `EmergencyWithdrawn(user, totalSCUR, CURAmount)` |
 
-## 8.3 可扩展性要求
+### 8.3 可扩展性要求
 
 | 要求 | 说明 |
 |---|---|
@@ -1335,7 +1554,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | NFT 白名单可扩展 | 支持动态添加/移除 NFT 白名单 |
 | 参数可调整 | 敏感参数（如 NFT 白名单）经时间锁调整 |
 
-## 8.4 合规与治理要求
+### 8.4 合规与治理要求
 
 | 要求 | 说明 |
 |---|---|
@@ -1343,10 +1562,128 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 不可篡改项 | 释放速率按预设 4 年计划执行，不可通过治理修改 |
 | 所有权移交 | 部署后将所有权移交给 Timelock，由多签管理 |
 
-## 8.5 性能与体验要求
+### 8.5 性能与体验要求
 
 | 要求 | 说明 |
 |---|---|
 | Gas 优化 | 关键操作在合理 gas 范围内 |
 | 透明度| 所有关键操作有事件记录，便于链下追踪 |
 | 用户可查 | 用户可查询待领取奖励、锁仓状态、加成系数 |
+
+## 9.边界条件与异常处理
+
+### 9.1 错误类型汇总表
+
+| 错误类型 | 触发场景 | 处理方式 |
+|---------|---------|---------|
+| `ZeroAmount` | 输入数量为 0 | `revert` |
+| `ZeroAddress` | 传入零地址 | `revert` |
+| `InsufficientAmount` | 用户可操作余额不足 | `revert` |
+| `InsufficientFreeSCUR` | 赎回矿池中的 sCUR | `revert` |
+| `InsufficientBalance` | 合约 CUR 余额不足 | `revert` |
+| `NoAssets` | 用户没有可提取的资产 | `revert` |
+| `Unauthorized` | 非授权合约或地址调用 | `revert` |
+| `PositionLocked` | 用户处于锁仓状态，无法执行操作 | `revert` |
+| `ZeroReward` | 无奖励可领取 | `revert` |
+| `ExceedsTotalSupply` | 铸造量超过总供应量上限 | `revert` |
+| `InvalidDuration` | 锁仓时长不在允许范围内 | `revert` |
+| `InsufficientSCURBalance` | 用户 sCUR 余额不足 | `revert` |
+| `ExchangeRateCannotDecrease` | 新汇率低于当前汇率 | `revert` |
+| `CannotRemoveStaking` | 尝试移除 CURStaking 的 minter 权限 | `revert` |
+| `InvalidTier` | NFT 等级无效 | `revert` |
+| `NotWhitelisted` | NFT 合约未在白名单中 | `revert` |
+| `UserAlreadyBound` | 用户已绑定 NFT，无法再次绑定 | `revert`|
+| `NFTAlreadyBound` | NFT 已被其他用户绑定 | `revert` |
+| `NotOwner` | 调用者不是 NFT 持有者 | `revert` |
+| `ExceedsRevenue` | 注入金额超过可用收入 | `revert` |
+| `BelowThreshold` | 收入低于注入阈值 | `revert` |
+| `NoSCURSupply` | sCUR 总供应量为 0，无法注入 | `revert` |
+| `ZeroSCUR` | 用户在矿池中没有 sCUR | `revert` |
+| `AlreadyLocked` | 用户已处于锁仓状态 | `revert` |
+| `NotLocked` | 未锁仓时调用解锁 | `revert` |
+| `AlreadyExpired` | 已到期时调用提前解锁 | `revert` |
+| `NotExpired` | 未到期时调用正常解锁 | `revert` |
+| `DurationExceedsPermission` | 锁仓超出 NFT 权限 | `revert` |
+| `AlreadyClaimed` | 空投已领取 | `revert` |
+| `EmptyArray` | 传入空数组 | `revert` |
+| `AlreadyWhitelisted` | NFT 合约已在白名单中 | `revert` |
+| `InsufficientUnderlying` | 底层 CUR 储备不足，无法覆盖赎回/罚没 | `revert` |
+| `NoSupply` | updateExchangeRate 时 sCUR 总供应量为 0 | `revert` |
+| `AlreadyMinter` | addMinter 时地址已是 minter | `revert` |
+| `AlreadySet` | 一次性绑定的地址已设置过，再次 set 时触发 | `revert` |
+| `InvalidAddress` | 传入的地址为合约自身地址（防自引用） | `revert` |
+| `VeLockNotConfigured` | 依赖的 veLock 地址尚未接线，调用相关功能时触发 | `revert` |
+| `SystemNotPaused` | emergencyWithdraw 时系统未处于暂停状态 | `revert` |
+| `GaugeNotConfigured` | 依赖的 gauge 地址尚未接线，调用相关功能时触发 | `revert` |
+| `CheckpointRequired` | 到期队列存在积压时调用 getReward / deposit / withdraw 等依赖全局分母的操作 | `revert` |
+| `InvalidLockTime` | executeLock 时传入的 endTime <= block.timestamp | `revert` |
+| `InvalidCheckpointLimit` | checkpoint 时 maxSteps == 0 或 > MAX_EXPIRIES_PER_CALL | `revert` |
+| `BelowMinimumStake(uint256 minimumStake)` | 质押数量低于最低要求 | `revert` |
+| `ZeroSCURMinted` | 质押后 sCUR 铸造量为 0 | `revert` |
+| `ZeroCURRedeemed` | 赎回后 CUR 数量为 0 | `revert` |
+| `EnforcedPause` | 合约处于暂停状态时调用 whenNotPaused 保护函数（OZ 内置错误） | `revert` |
+| `InvalidThreshold` | 设置阈值时，阈值不在允许的最小值和最大值之间 | `revert` |
+| `PositionWeightMismatch` | gauge 内部两套账本权重不相等，防御性检查 | `revert` |
+| `PositionClosed` | 操作已关闭的仓位 | `revert` |
+| `PositionNotFound` | 用户还没有任何仓位 | `revert` |
+| `InvalidPosition` | 操作目标仓位无效或已关闭 | `revert` |
+| `LockAlreadyActive` | 仓位已有加成权重，不能重复锁仓 | `revert` |
+| `BoostAlreadyEnded` | 仓位加成已结束，不能再提前解锁 | `revert` |
+
+
+### 9.2 数值边界
+
+| 边界类型 | 最小值 | 最大值 | 说明 |
+|---------|-------|-------|------|
+| 锁仓时长 | 30 days | 730 days | 超出范围 `InvalidDuration` |
+| 质押金额 | > 0 | 用户余额 | 零金额 ZeroAmount，低于最低 BelowMinimumStake |
+| 赎回数量 | > 0 | 可用 sCUR | 零金额 `ZeroAmount`，超额  `InsufficientFreeSCUR` |
+| 加成系数 | 1.0x | 2.5x | 由锁仓时长决定 |
+| 惩罚比例 | 0% | 50% | 按剩余时间线性计算 |
+
+
+## 10 集成与依赖
+
+### 10.1 核心合约依赖图
+- CURToken：独立。
+
+- sCUR：依赖 CURToken。
+
+- NFTChecker：独立（依赖 veLock 后设）。
+
+- CURStaking：依赖 CURToken、sCUR（依赖 Gauge、veLock、RevenuePool 后设）。
+
+- veCURLock：依赖 sCUR、NFTChecker（依赖 Gauge、CURStaking 后设）。
+
+- RevenueRebatePool：依赖 CURToken、sCUR、CURStaking。
+
+- IncentiveGauge：依赖 CURToken、sCUR、CURStaking、veCURLock、RevenueRebatePool。
+
+### 10.2 部署顺序
+
+| 顺序 | 操作步骤 | 说明 / 注意事项 |
+|--------|------|------|
+| 1 | 部署 TimelockController | 配置 multisig 为 proposer，deployer 为 admin |
+| 2 | 部署CURToken | 总量 1 亿|
+| 3 | 部署sCUR | 构造函数传入 CURToken 地址 |
+| 4 | 部署NFTChecker | 此时 veLock 传 0 |
+| 5 | 部署CURStaking | 此时 gauge、veLock、revenue 传 0 |
+| 6 | 部署veCURLock | 此时 gauge 传 0 |
+| 7 | 部署RevenueRebatePool | 传入 Token、sCUR、Staking |
+| 8 | 授权 Minter | sCURToken.addMinter(address(revenue)) |
+| 9 | 部署IncentiveGauge | 传入所有真实依赖 |
+| 10 | sCUR 接线 | sCURToken.setIncentiveGauge(gauge)
+sCURToken.setCurStaking(staking) (自动将 staking 设为 minter) |
+| 11 | NFTChecker 接线 | nftChecker.setVeLock(veLock) |
+| 12 | CURStaking 接线 | staking.setGauge(gauge)
+staking.setVeLock(veLock)
+staking.setRevenueRebatePool(revenue) |
+| 13 | veCURLock 接线 | veLock.setIncentiveGauge(gauge)
+veLock.setCurStaking(staking) (极其重要，防止紧急提现死锁) |
+| 14 | RevenuePool 接线 | revenue.setGauge(gauge) |
+| 15	| 部署 Airdrop | 传入 CURToken |
+| 16	| 部署 VestingWallet | 团队线性释放钱包 |
+| 17	| 代币分发 | 40M 给 Gauge, 25M 给 Eco, 15M 给 Vesting, 10M 给 Airdrop, 10M 给 Treasury |
+| 18	| 移交所有权 | 所有 8 个合约 transferOwnership(timelock) |
+| 19	| Timelock 角色移交 | 给 multisig 授予 DEFAULT_ADMIN_ROLE，deployer 放弃角色 |
+| 20	| 最终校验 (Final verification)	| 断言所有权已转移；断言 veLock.curStaking 等关键接线全部成功 |

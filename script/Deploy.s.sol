@@ -104,6 +104,7 @@ contract DeployScript is Script {
         console.log("CURStaking dependencies set");
 
         veLock.setIncentiveGauge(address(gauge));
+        veLock.setCurStaking(address(staking));
         console.log("veCURLock dependencies set");
 
         revenue.setGauge(address(gauge));
@@ -203,6 +204,12 @@ contract DeployScript is Script {
         require(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0)), "Open executor missing");
 
         require(!timelock.hasRole(defaultAdminRole, deployer), "Deployer still has Timelock admin");
+
+        require(address(veLock.curStaking()) == address(staking), "Deployment Error: veLock curStaking not set");
+        require(address(staking.gauge()) == address(gauge), "Deployment Error: staking gauge not set");
+        require(address(staking.veLock()) == address(veLock), "Deployment Error: staking veLock not set");
+        require(sCURToken.minters(address(revenue)), "Deployment Error: revenue pool not a minter");
+        require(address(revenue.gauge()) == address(gauge), "Deployment Error: revenue gauge not set");
 
         console.log("========================================");
         console.log("Deployment completed successfully");
