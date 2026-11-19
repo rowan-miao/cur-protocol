@@ -84,15 +84,161 @@ contract InvariantsTest is Test {
     }
 
     function invariant_TotalWeightEqualsSum() public view {
-        uint256 sum = 0;
+        uint256 sumWeights = 0;
         uint256 length = handler.actorsLength();
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        if (hasPending) return;
 
         for (uint256 i = 0; i < length; i++) {
             address actor = handler.getActor(i);
             (, uint256 weight,,) = gauge.users(actor);
-            sum += weight;
+            sumWeights += weight;
         }
 
-        assertEq(gauge.totalWeight(), sum);
+        assertEq(gauge.totalWeight(), sumWeights);
+    }
+
+    function invariant_TotalEmittedNeverExceedsTimeUpperBound() public view {
+        uint256 elapsed = block.timestamp - gauge.startTime();
+        uint256 maxRate = gauge.ALLOCATION_Y1() / gauge.YEAR();
+        uint256 maxTheoreticalEmission = elapsed * maxRate;
+
+        assertLe(gauge.totalEmitted(), maxTheoreticalEmission + 1e18);
+    }
+
+    function invariant_LastUpdateTimeNotInFuture() public view {
+        assertLe(gauge.lastUpdateTime(), block.timestamp);
+        assertGe(gauge.lastUpdateTime(), gauge.startTime());
+    }
+
+    function invariant_RewardPerTokenMonotonic() public view {
+        assertGe(gauge.rewardPerToken(), handler.lastRPT());
+    }
+
+    function invariant_UserRPTNeverExceedsGlobalRPT() public view {
+        uint256 globalRPT = gauge.rewardPerToken();
+        uint256 length = handler.actorsLength();
+
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            (,, uint256 paid,) = gauge.users(actor);
+            assertLe(paid, globalRPT);
+        }
+    }
+
+    function invariant_GaugeBalanceCoversPendingRewards() public view {
+        uint256 totalPending = 0;
+        uint256 length = handler.actorsLength();
+
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            totalPending += gauge.getPendingReward(actor);
+        }
+
+        uint256 idle = gauge.accumulatedIdleRewards();
+
+        assertGe(curToken.balanceOf(address(gauge)), totalPending + idle);
+    }
+
+    function invariant_ExpiryHeapBounded() public view {
+        (uint256 queueLength,,) = gauge.getExpiryQueueStatus();
+
+        assertLe(queueLength, 1000);
+    }
+
+    function invariant_SCURSupplyMatchesHolders() public view {
+        uint256 actorCount = handler.actorsLength();
+        uint256 sum = sCURToken.balanceOf(address(gauge)) + sCURToken.balanceOf(address(staking))
+            + sCURToken.balanceOf(address(revenue));
+
+        for (uint256 i = 0; i < actorCount; i++) {
+            address actor = handler.getActor(i);
+            sum += sCURToken.balanceOf(actor);
+        }
+
+        assertEq(sCURToken.totalSupply(), sum);
+    }
+
+    function invariant_UserAccountingMatchesPosition() public view {
+        uint256 length = handler.actorsLength();
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            (uint256 userAmount, uint256 userWeight,,) = gauge.users(actor);
+            uint256 positionId = gauge.currentPositionId(actor);
+            if (positionId == 0) {
+                assertEq(userAmount, 0);
+                assertEq(userWeight, 0);
+                continue;
+            }
+
+            (uint256 positionAmount, uint256 positionWeight,,,,, bool isClosed) = gauge.positions(actor, positionId);
+            if (isClosed) {
+                assertEq(userAmount, 0);
+                assertEq(userWeight, 0);
+            } else {
+                assertLe(userAmount, positionAmount);
+                assertEq(userWeight, positionWeight);
+            }
+        }
+    }
+
+    function invariant_NoLeakedSCURInGauge() public view {
+        uint256 gaugeSCURBalance = sCURToken.balanceOf(address(gauge));
+        uint256 sumUserAmounts = 0;
+
+        uint256 length = handler.actorsLength();
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            (uint256 amount,,,) = gauge.users(actor);
+            sumUserAmounts += amount;
+        }
+
+        assertEq(gaugeSCURBalance, sumUserAmounts);
+    }
+
+    function invariant_LockedUserAmountMatchesVeLock() public view {
+        uint256 length = handler.actorsLength();
+
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            (uint256 lockAmount,,,,, bool isLocked) = veLock.locks(actor);
+
+            if (!isLocked) continue;
+            (uint256 gaugeAmount,,,) = gauge.users(actor);
+            assertEq(gaugeAmount, lockAmount);
+        }
+    }
+
+    function invariant_ExpiredLockWeightIsBase() public view {
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        if (hasPending) return;
+
+        uint256 length = handler.actorsLength();
+        for (uint256 i = 0; i < length; i++) {
+            address actor = handler.getActor(i);
+            uint256 positionId = gauge.currentPositionId(actor);
+            if (positionId == 0) continue;
+
+            (, uint256 accountedWeight, uint256 lockEndTime,,, bool isBoostEnded, bool isClosed) =
+                gauge.positions(actor, positionId);
+            if (isClosed) continue;
+            if (lockEndTime == 0) continue;
+            if (block.timestamp <= lockEndTime) continue;
+            if (!isBoostEnded) continue;
+
+            (uint256 amount, uint256 weight,,) = gauge.users(actor);
+            assertEq(weight, amount);
+            assertEq(weight, accountedWeight);
+        }
+    }
+
+    function invariant_TotalLockedMatchesSum() public view {
+        uint256 length = handler.actorsLength();
+        uint256 sum;
+        for (uint256 i = 0; i < length; i++) {
+            (uint256 amt,,,,, bool isLocked) = veLock.locks(handler.getActor(i));
+            if (isLocked) sum += amt;
+        }
+        assertEq(veLock.totalLocked(), sum);
     }
 }

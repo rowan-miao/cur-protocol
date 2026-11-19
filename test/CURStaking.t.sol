@@ -13,6 +13,9 @@ import "../src/interfaces/IveCURLock.sol";
 contract MockIncentiveGauge {
     IsCUR public sCURToken;
 
+    uint256 public totalWeight;
+    bool private _paused;
+
     constructor(address _sCUR) {
         sCURToken = IsCUR(_sCUR);
     }
@@ -29,11 +32,13 @@ contract MockIncentiveGauge {
     function deposit(address user, uint256 amount) external {
         users[user].amount += amount;
         users[user].weight += amount;
+        totalWeight += amount;
     }
 
     function withdraw(address user, uint256 amount) external {
         users[user].amount -= amount;
         users[user].weight -= amount;
+        totalWeight -= amount;
         sCURToken.transfer(user, amount);
     }
 
@@ -68,13 +73,24 @@ contract MockIncentiveGauge {
         return users[user].amount;
     }
 
-    function paused() external pure returns (bool) {
-        return false;
+    function pause() external {
+        _paused = true;
+    }
+
+    function unpause() external {
+        _paused = false;
+    }
+
+    function paused() external view returns (bool) {
+        return _paused;
     }
 }
 
 contract MockVeCURLock {
+    bool private _paused;
+
     mapping(address => bool) public locked;
+    mapping(address => uint256) public emergencyPenalty;
 
     function setLocked(address user, bool _locked) external {
         locked[user] = _locked;
@@ -84,16 +100,31 @@ contract MockVeCURLock {
         return locked[user];
     }
 
-    function emergencyBreakLock(address user) external view returns (uint256) {
-        return 0;
+    function setEmergencyPenalty(address user, uint256 penalty) external {
+        emergencyPenalty[user] = penalty;
     }
 
-    function paused() external pure returns (bool) {
-        return false;
+    function emergencyBreakLock(address user) external returns (uint256) {
+        uint256 penalty = emergencyPenalty[user];
+        emergencyPenalty[user] = 0;
+        locked[user] = false;
+        return penalty;
+    }
+
+    function pause() external {
+        _paused = true;
+    }
+
+    function unpause() external {
+        _paused = false;
+    }
+
+    function paused() external view returns (bool) {
+        return _paused;
     }
 }
 
-contract MockRevenueRebatePool {}
+contract MockRevenueRebatePool { }
 
 contract CURStakingTest is Test {
     CURStaking public staking;
@@ -465,6 +496,7 @@ contract CURStakingTest is Test {
 
         assertEq(curToken.balanceOf(alice), beforeCUR + stakeAmount);
         assertEq(sCURToken.balanceOf(alice), 0);
+        assertEq(gauge.totalWeight(), 0);
     }
 
     function test_emergencyWithdraw_Event() public {
@@ -506,6 +538,71 @@ contract CURStakingTest is Test {
         vm.prank(alice);
         vm.expectRevert();
         staking.pause();
+    }
+
+    function test_emergencyWithdraw_WhenGaugePaused() public {
+        vm.prank(alice);
+        staking.stake(1000 * 1e18);
+
+        vm.prank(owner);
+        gauge.pause();
+
+        uint256 beforeCUR = curToken.balanceOf(alice);
+        vm.prank(alice);
+        staking.emergencyWithdraw();
+
+        assertEq(curToken.balanceOf(alice), beforeCUR + 1000 * 1e18);
+    }
+
+    function test_emergencyWithdraw_WhenVeLockPaused() public {
+        vm.prank(alice);
+        staking.stake(1000 * 1e18);
+
+        vm.prank(owner);
+        veLock.pause();
+
+        uint256 beforeCUR = curToken.balanceOf(alice);
+        vm.prank(alice);
+        staking.emergencyWithdraw();
+
+        assertEq(curToken.balanceOf(alice), beforeCUR + 1000 * 1e18);
+    }
+
+    function test_emergencyWithdraw_WhenSCURPaused() public {
+        vm.prank(alice);
+        staking.stake(1000 * 1e18);
+
+        vm.prank(owner);
+        sCURToken.pause();
+
+        uint256 beforeCUR = curToken.balanceOf(alice);
+        vm.prank(alice);
+        staking.emergencyWithdraw();
+
+        assertEq(curToken.balanceOf(alice), beforeCUR + 1000 * 1e18);
+    }
+
+    function test_emergencyWithdraw_WithPenalty() public {
+        uint256 stakeAmount = 1000 * 1e18;
+        uint256 penaltyAmount = 200 * 1e18;
+
+        vm.prank(alice);
+        staking.stake(stakeAmount);
+
+        veLock.setEmergencyPenalty(alice, penaltyAmount);
+
+        vm.prank(owner);
+        staking.pause();
+
+        uint256 beforeCUR = curToken.balanceOf(alice);
+        uint256 beforeRevenue = curToken.balanceOf(address(revenuePool));
+
+        vm.prank(alice);
+        staking.emergencyWithdraw();
+
+        assertEq(curToken.balanceOf(alice), beforeCUR + (stakeAmount - penaltyAmount));
+        assertEq(curToken.balanceOf(address(revenuePool)), beforeRevenue + penaltyAmount);
+        assertEq(sCURToken.balanceOf(alice), 0);
     }
 
     // ============================================
@@ -665,32 +762,44 @@ contract CURStakingTest is Test {
     // ============================================
 
     function test_SetGauge_Success() public {
+        vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
         address newGauge = makeAddr("newGauge");
 
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit GaugeUpdated(address(gauge), newGauge);
-        staking.setGauge(newGauge);
+        emit GaugeUpdated(address(0), newGauge);
+        newStaking.setGauge(newGauge);
 
-        assertEq(address(staking.gauge()), newGauge);
+        assertEq(address(newStaking.gauge()), newGauge);
+    }
+
+    function test_SetGauge_RevertsWhenAlreadySet() public {
+        address newGauge = makeAddr("newGauge");
+        vm.prank(owner);
+        vm.expectRevert(CURStaking.AlreadySet.selector);
+        staking.setGauge(newGauge);
     }
 
     function test_SetGauge_RevertsWhenZeroAddress() public {
         vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
+
+        vm.prank(owner);
         vm.expectRevert(CURStaking.ZeroAddress.selector);
-        staking.setGauge(address(0));
+        newStaking.setGauge(address(0));
     }
 
     function test_SetGauge_RevertsWhenSelfAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.InvalidAddress.selector);
-        staking.setGauge(address(staking));
-    }
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
 
-    function test_SetGauge_RevertsWhenSameAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.SameAddress.selector);
-        staking.setGauge(address(gauge));
+        vm.expectRevert(CURStaking.InvalidAddress.selector);
+        newStaking.setGauge(address(newStaking));
     }
 
     function test_SetGauge_RevertsWhenNotOwner() public {
@@ -702,32 +811,45 @@ contract CURStakingTest is Test {
     }
 
     function test_SetVeLock_Success() public {
+        vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
+
         address newVeLock = makeAddr("newVeLock");
 
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit VeLockUpdated(address(veLock), newVeLock);
-        staking.setVeLock(newVeLock);
+        emit VeLockUpdated(address(0), newVeLock);
+        newStaking.setVeLock(newVeLock);
 
-        assertEq(address(staking.veLock()), newVeLock);
+        assertEq(address(newStaking.veLock()), newVeLock);
+    }
+
+    function test_SetVeLock_RevertsWhenAlreadySet() public {
+        address newVeLock = makeAddr("newVeLock");
+        vm.prank(owner);
+        vm.expectRevert(CURStaking.AlreadySet.selector);
+        staking.setVeLock(newVeLock);
     }
 
     function test_SetVeLock_WhenZeroAddress() public {
         vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
+
+        vm.prank(owner);
         vm.expectRevert(CURStaking.ZeroAddress.selector);
-        staking.setVeLock(address(0));
+        newStaking.setVeLock(address(0));
     }
 
     function test_SetVeLock_RevertsWhenSelfAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.InvalidAddress.selector);
-        staking.setVeLock(address(staking));
-    }
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
 
-    function test_SetVeLock_RevertsWhenSameAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.SameAddress.selector);
-        staking.setVeLock(address(veLock));
+        vm.expectRevert(CURStaking.InvalidAddress.selector);
+        newStaking.setVeLock(address(newStaking));
     }
 
     function test_SetVeLock_WhenNotOwner() public {
@@ -739,32 +861,44 @@ contract CURStakingTest is Test {
     }
 
     function test_SetRevenueRebatePool_Success() public {
+        vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
         address newPool = makeAddr("newPool");
 
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit RevenueRebatePoolUpdated(address(revenuePool), newPool);
-        staking.setRevenueRebatePool(newPool);
+        emit RevenueRebatePoolUpdated(address(0), newPool);
+        newStaking.setRevenueRebatePool(newPool);
 
-        assertEq(address(staking.revenueRebatePool()), newPool);
+        assertEq(address(newStaking.revenueRebatePool()), newPool);
+    }
+
+    function test_SetRevenueRebatePool_RevertsWhenAlreadySet() public {
+        address newPool = makeAddr("newPool");
+        vm.prank(owner);
+        vm.expectRevert(CURStaking.AlreadySet.selector);
+        staking.setRevenueRebatePool(newPool);
     }
 
     function test_SetRevenueRebatePool_ZeroAddress() public {
         vm.prank(owner);
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
+
+        vm.prank(owner);
         vm.expectRevert(CURStaking.ZeroAddress.selector);
-        staking.setRevenueRebatePool(address(0));
+        newStaking.setRevenueRebatePool(address(0));
     }
 
     function test_SetRevenueRebatePool_RevertsWhenSelfAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.InvalidAddress.selector);
-        staking.setRevenueRebatePool(address(staking));
-    }
+        CURStaking newStaking =
+            new CURStaking(address(curToken), address(sCURToken), address(0), address(0), address(0));
 
-    function test_SetRevenueRebatePool_RevertsWhenSameAddress() public {
         vm.prank(owner);
-        vm.expectRevert(CURStaking.SameAddress.selector);
-        staking.setRevenueRebatePool(address(revenuePool));
+        vm.expectRevert(CURStaking.InvalidAddress.selector);
+        newStaking.setRevenueRebatePool(address(newStaking));
     }
 
     function test_SetRevenueRebatePool_RevertsWhenNotOwner() public {

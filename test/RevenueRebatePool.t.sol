@@ -18,7 +18,7 @@ contract MockIncentiveGauge {
         sCURToken = IsCUR(_sCURToken);
     }
 
-    function deposit(address user, uint256 amount) external {}
+    function deposit(address user, uint256 amount) external { }
 
     function withdraw(address user, uint256 amount) external {
         sCURToken.transfer(user, amount);
@@ -28,9 +28,9 @@ contract MockIncentiveGauge {
         return 0;
     }
 
-    function gaugeEmergencyWithdraw(address user) external {}
+    function gaugeEmergencyWithdraw(address user) external { }
 
-    function emergencyClearReward(address user) external {}
+    function emergencyClearReward(address user) external { }
 }
 
 contract MockVeCURLock {
@@ -404,39 +404,51 @@ contract RevenueRebatePoolTest is Test {
     // ============================================
 
     function test_SetGauge_Success() public {
+        vm.prank(owner);
+        RevenueRebatePool newPool = new RevenueRebatePool(address(curToken), address(sCURToken), address(staking));
+
         address newGauge = makeAddr("newGauge");
 
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit GaugeUpdated(address(gauge), newGauge);
-        revenuePool.setGauge(newGauge);
+        emit GaugeUpdated(address(0), newGauge);
+        newPool.setGauge(newGauge);
 
-        assertEq(address(revenuePool.gauge()), newGauge);
+        assertEq(address(newPool.gauge()), newGauge);
     }
 
     function test_SetGauge_ZeroAddress() public {
         vm.prank(owner);
+        RevenueRebatePool newPool = new RevenueRebatePool(address(curToken), address(sCURToken), address(staking));
+
+        vm.prank(owner);
         vm.expectRevert(RevenueRebatePool.ZeroAddress.selector);
-        revenuePool.setGauge(address(0));
+        newPool.setGauge(address(0));
     }
 
     function test_SetGauge_NotOwner() public {
+        vm.prank(owner);
+        RevenueRebatePool newPool = new RevenueRebatePool(address(curToken), address(sCURToken), address(staking));
+
         vm.prank(alice);
         vm.expectRevert();
-        revenuePool.setGauge(makeAddr("newGauge"));
+        newPool.setGauge(makeAddr("newGauge"));
     }
 
     function test_SetGauge_SelfAddress() public {
         vm.prank(owner);
+        RevenueRebatePool newPool = new RevenueRebatePool(address(curToken), address(sCURToken), address(staking));
+        vm.prank(owner);
         vm.expectRevert(RevenueRebatePool.InvalidAddress.selector);
-        revenuePool.setGauge(address(revenuePool));
+        newPool.setGauge(address(newPool));
     }
 
-    function test_SetGauge_SameAddress() public {
-        address currentGauge = address(revenuePool.gauge());
+    function test_SetGauge_RevertAlreadySet() public {
+        address newGauge = makeAddr("newGauge");
+
         vm.prank(owner);
-        vm.expectRevert(RevenueRebatePool.SameAddress.selector);
-        revenuePool.setGauge(currentGauge);
+        vm.expectRevert(RevenueRebatePool.AlreadySet.selector);
+        revenuePool.setGauge(newGauge);
     }
 
     // ============================================
@@ -623,7 +635,7 @@ contract RevenueRebatePoolTest is Test {
     // ============================================
 
     function test_Fuzz_DepositRevenue(uint256 amount) public {
-        amount = bound(amount, 1, 10000 * 1e18);
+        amount = bound(amount, 1, 10_000 * 1e18);
         uint256 beforeTotalRevenue = revenuePool.totalRevenue();
 
         vm.prank(alice);

@@ -71,7 +71,7 @@ contract MockNFTChecker {
     function setUserBinding(address user, uint8 tier) external {
         address nft = address(1);
 
-        userBindings[user] = UserBinding({nftContract: nft, tokenId: 1, bindTime: block.timestamp, isBound: true});
+        userBindings[user] = UserBinding({ nftContract: nft, tokenId: 1, bindTime: block.timestamp, isBound: true });
         contractTiers[nft] = tier;
     }
 
@@ -497,7 +497,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_30);
 
-        uint256 expectedPenalty = (amount * PENALTY_RATE) / 10000;
+        uint256 expectedPenalty = (amount * PENALTY_RATE) / 10_000;
         uint256 penalty = veLock.calculatePenalty(alice);
 
         assertEq(penalty, expectedPenalty);
@@ -512,7 +512,7 @@ contract veCURLockTest is Test {
 
         vm.warp(block.timestamp + (DURATION_30 / 2));
 
-        uint256 expectedPenalty = (amount * PENALTY_RATE * (DURATION_30 / 2)) / DURATION_30 / 10000;
+        uint256 expectedPenalty = (amount * PENALTY_RATE * (DURATION_30 / 2)) / DURATION_30 / 10_000;
         uint256 penalty = veLock.calculatePenalty(alice);
 
         assertEq(penalty, expectedPenalty);
@@ -544,7 +544,7 @@ contract veCURLockTest is Test {
 
         vm.warp(block.timestamp + (DURATION_30 / 2));
 
-        uint256 expectedPenalty = (amount * PENALTY_RATE * (DURATION_30 / 2)) / DURATION_30 / 10000;
+        uint256 expectedPenalty = (amount * PENALTY_RATE * (DURATION_30 / 2)) / DURATION_30 / 10_000;
 
         vm.prank(curStaking);
         uint256 penalty = veLock.emergencyBreakLock(alice);
@@ -652,48 +652,60 @@ contract veCURLockTest is Test {
     // SetIncentiveGauge Tests
     // ============================================
     function test_setIncentiveGauge_Success() public {
-        address newIncentiveGauge = address(makeAddr("newGauge"));
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+        address newGauge = address(makeAddr("newGauge"));
 
         vm.prank(owner);
-        veLock.setIncentiveGauge(newIncentiveGauge);
+        newVeLock.setIncentiveGauge(newGauge);
 
-        assertEq(address(veLock.incentiveGauge()), newIncentiveGauge);
+        assertEq(address(newVeLock.incentiveGauge()), newGauge);
     }
 
     function test_setIncentiveGauge_RevertWhenZeroAddress() public {
         vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+
+        vm.prank(owner);
         vm.expectRevert(veCURLock.ZeroAddress.selector);
-        veLock.setIncentiveGauge(address(0));
+        newVeLock.setIncentiveGauge(address(0));
     }
 
     function test_SetIncentiveGauge_RevertSelfAddress() public {
         vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+        vm.prank(owner);
         vm.expectRevert(veCURLock.InvalidAddress.selector);
-        veLock.setIncentiveGauge(address(veLock));
+        newVeLock.setIncentiveGauge(address(newVeLock));
     }
 
-    function test_SetIncentiveGauge_RevertSameAddress() public {
-        address currentGauge = address(veLock.incentiveGauge());
+    function test_SetIncentiveGauge_AlreadySet() public {
+        address newGauge = makeAddr("newGauge");
 
         vm.prank(owner);
-        vm.expectRevert(veCURLock.SameAddress.selector);
-        veLock.setIncentiveGauge(currentGauge);
+        vm.expectRevert(veCURLock.AlreadySet.selector);
+        veLock.setIncentiveGauge(newGauge);
     }
 
     function test_setIncentiveGauge_RevertWhenNotOwner() public {
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+
         vm.prank(alice);
         vm.expectRevert();
-        veLock.setIncentiveGauge(makeAddr("newGauge"));
+        newVeLock.setIncentiveGauge(makeAddr("newGauge"));
     }
 
     function test_setIncentiveGauge_Event() public {
-        address newIncentiveGauge = address(makeAddr("newGauge"));
-        address oldIncentiveGauge = address(incentiveGauge);
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+
+        address newGauge = address(makeAddr("newGauge"));
 
         vm.prank(owner);
         vm.expectEmit(true, false, false, true);
-        emit IncentiveGaugeUpdated(oldIncentiveGauge, newIncentiveGauge);
-        veLock.setIncentiveGauge(newIncentiveGauge);
+        emit IncentiveGaugeUpdated(address(0), newGauge);
+        newVeLock.setIncentiveGauge(newGauge);
     }
 
     // ============================================
@@ -701,50 +713,58 @@ contract veCURLockTest is Test {
     // ============================================
 
     function test_SetCurStaking_Success() public {
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
         address newStaking = makeAddr("newStaking");
 
         vm.prank(owner);
-        veLock.setCurStaking(newStaking);
+        newVeLock.setCurStaking(newStaking);
 
-        assertEq(address(veLock.curStaking()), newStaking);
+        assertEq(address(newVeLock.curStaking()), newStaking);
     }
 
     function test_SetCurStaking_RevertZeroAddress() public {
         vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+        vm.prank(owner);
         vm.expectRevert(veCURLock.ZeroAddress.selector);
-        veLock.setCurStaking(address(0));
+        newVeLock.setCurStaking(address(0));
     }
 
     function test_SetCurStaking_RevertSelfAddress() public {
         vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+        vm.prank(owner);
         vm.expectRevert(veCURLock.InvalidAddress.selector);
-        veLock.setCurStaking(address(veLock));
+        newVeLock.setCurStaking(address(newVeLock));
     }
 
-    function test_SetCurStaking_RevertSameAddress() public {
-        address initialStaking = makeAddr("initialStaking");
-        vm.prank(owner);
-        veLock.setCurStaking(initialStaking);
+    function test_SetCurStaking_AlreadySet() public {
+        address newStaking = makeAddr("newStaking");
 
         vm.prank(owner);
-        vm.expectRevert(veCURLock.SameAddress.selector);
-        veLock.setCurStaking(initialStaking);
+        vm.expectRevert(veCURLock.AlreadySet.selector);
+        veLock.setCurStaking(newStaking);
     }
 
     function test_SetCurStaking_RevertNotOwner() public {
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
+
         vm.prank(alice);
         vm.expectRevert();
-        veLock.setCurStaking(makeAddr("newStaking"));
+        newVeLock.setCurStaking(makeAddr("newStaking"));
     }
 
     function test_SetCurStaking_Event() public {
+        vm.prank(owner);
+        veCURLock newVeLock = new veCURLock(address(sCURToken), address(nftChecker), address(0));
         address newStaking = makeAddr("newStaking");
-        address oldStaking = address(veLock.curStaking());
 
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit CurStakingUpdated(oldStaking, newStaking);
-        veLock.setCurStaking(newStaking);
+        emit CurStakingUpdated(address(0), newStaking);
+        newVeLock.setCurStaking(newStaking);
     }
 
     // ============================================
@@ -875,7 +895,7 @@ contract veCURLockTest is Test {
 
         uint256 penalty = veLock.calculatePenalty(alice);
 
-        uint256 expectedPenalty = (gaugeBalance * 5000) / 10000;
+        uint256 expectedPenalty = (gaugeBalance * 5000) / 10_000;
         assertApproxEqAbs(penalty, expectedPenalty, 1);
     }
 
@@ -889,7 +909,7 @@ contract veCURLockTest is Test {
         vm.warp(block.timestamp + 15 days);
 
         uint256 penalty = veLock.calculatePenalty(alice);
-        uint256 expectedPenalty = (gaugeBalance * 5000 * 15 days) / (10000 * DURATION_30);
+        uint256 expectedPenalty = (gaugeBalance * 5000 * 15 days) / (10_000 * DURATION_30);
         assertApproxEqAbs(penalty, expectedPenalty, 1);
     }
 
@@ -1128,7 +1148,7 @@ contract veCURLockTest is Test {
     }
 
     function test_Fuzz_LockAndUnlock(uint256 gaugeAmount) public {
-        gaugeAmount = bound(gaugeAmount, 1, 10000000 * 1e18);
+        gaugeAmount = bound(gaugeAmount, 1, 10_000_000 * 1e18);
 
         incentiveGauge.setUserAmount(alice, gaugeAmount);
 

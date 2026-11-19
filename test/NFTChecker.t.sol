@@ -349,42 +349,52 @@ contract NFTCheckerTest is Test {
     // ============================================
 
     function test_SetVeLock_Success() public {
+        vm.prank(owner);
+        NFTChecker newNftChecker = new NFTChecker(address(0));
+
         address newVeLock = makeAddr("newVeLock");
-        address oldVeLock = address(nftChecker.veLock());
+
         vm.prank(owner);
         vm.expectEmit(true, true, false, true);
-        emit VeLockUpdated(oldVeLock, newVeLock);
-        nftChecker.setVeLock(newVeLock);
+        emit VeLockUpdated(address(0), newVeLock);
+        newNftChecker.setVeLock(newVeLock);
 
-        assertEq(address(nftChecker.veLock()), newVeLock);
+        assertEq(address(newNftChecker.veLock()), newVeLock);
     }
 
     function test_SetVeLock_RevertZeroAddress() public {
         vm.prank(owner);
+        NFTChecker newNftChecker = new NFTChecker(address(0));
+
+        vm.prank(owner);
         vm.expectRevert(NFTChecker.ZeroAddress.selector);
-        nftChecker.setVeLock(address(0));
+        newNftChecker.setVeLock(address(0));
     }
 
     function test_SetVeLock_RevertSelfAddress() public {
         vm.prank(owner);
-        vm.expectRevert(NFTChecker.InvalidAddress.selector);
-        nftChecker.setVeLock(address(nftChecker));
-    }
-
-    function test_SetVeLock_RevertSameAddress() public {
-        address currentVeLock = address(nftChecker.veLock());
+        NFTChecker newNftChecker = new NFTChecker(address(0));
 
         vm.prank(owner);
-        vm.expectRevert(NFTChecker.SameAddress.selector);
-        nftChecker.setVeLock(currentVeLock);
+        vm.expectRevert(NFTChecker.InvalidAddress.selector);
+        newNftChecker.setVeLock(address(newNftChecker));
+    }
+
+    function test_SetVeLock_RevertAlreadySet() public {
+        vm.prank(owner);
+        vm.expectRevert(NFTChecker.AlreadySet.selector);
+        nftChecker.setVeLock(address(mockVeLock));
     }
 
     function test_SetVeLock_RevertNotOwner() public {
+        vm.prank(owner);
+        NFTChecker newNftChecker = new NFTChecker(address(0));
+
         address newVeLock = makeAddr("newVeLock");
 
         vm.prank(alice);
         vm.expectRevert();
-        nftChecker.setVeLock(newVeLock);
+        newNftChecker.setVeLock(newVeLock);
     }
 
     // ============================================
@@ -507,7 +517,7 @@ contract NFTCheckerTest is Test {
 
     function testFuzz_BindNFT_ValidTokenId(uint256 tokenId) public {
         vm.assume(tokenId > 0);
-        vm.assume(tokenId < 10000);
+        vm.assume(tokenId < 10_000);
 
         vm.prank(owner);
         midNFT.mint(alice, tokenId);

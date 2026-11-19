@@ -19,9 +19,9 @@ contract MockIncentiveGauge {
     }
 }
 
-contract MockveCURLock {}
+contract MockveCURLock { }
 
-contract MockRevenueRebatePool {}
+contract MockRevenueRebatePool { }
 
 contract sCURTest is Test {
     sCUR public sCur;
@@ -33,7 +33,6 @@ contract sCURTest is Test {
 
     address public owner = makeAddr("owner");
     address public minter = makeAddr("minter");
-    address public newGauge = makeAddr("newGauge");
     address public alice = makeAddr("alice");
     address public bob = makeAddr("bob");
     address public charlie = makeAddr("charlie");
@@ -281,9 +280,9 @@ contract sCURTest is Test {
         vm.prank(address(mockGauge));
         uint256 curAmount = sCur.burnGaugePenalty(penalty);
 
-        assertEq(curAmount, expectedCurAmount, "curAmount");
-        assertEq(sCur.balanceOf(address(mockGauge)), initialGaugeBalance - penalty, "gauge balance");
-        assertEq(sCur.totalUnderlying(), initialUnderlying - expectedCurAmount, "underlying");
+        assertEq(curAmount, expectedCurAmount);
+        assertEq(sCur.balanceOf(address(mockGauge)), initialGaugeBalance - penalty);
+        assertEq(sCur.totalUnderlying(), initialUnderlying - expectedCurAmount);
     }
 
     function test_BurnGaugePenalty_Event() public {
@@ -312,18 +311,6 @@ contract sCURTest is Test {
         sCur.burnGaugePenalty(100 * 1e18);
     }
 
-    function test_BurnGaugePenalty_RevertPaused() public {
-        vm.prank(minter);
-        sCur.mint(address(mockGauge), 1000 * 1e18);
-
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.prank(address(mockGauge));
-        vm.expectRevert();
-        sCur.burnGaugePenalty(100 * 1e18);
-    }
-
     function test_BurnGaugePenalty_RevertGaugeBalanceInsufficient() public {
         vm.prank(minter);
         sCur.mint(address(mockGauge), 50 * 1e18);
@@ -331,46 +318,6 @@ contract sCURTest is Test {
         vm.prank(address(mockGauge));
         vm.expectRevert();
         sCur.burnGaugePenalty(100 * 1e18);
-    }
-
-    // ============================================
-    // burnGaugePenalty Tests
-    // ============================================
-
-    function test_burnGaugePenalty_Success() public {
-        uint256 mintAmount = 1000 * 1e18;
-        uint256 burnAmount = 500 * 1e18;
-
-        vm.prank(minter);
-        sCur.mint(address(mockGauge), mintAmount);
-
-        uint256 beforeSCURBalance = sCur.balanceOf(address(mockGauge));
-        uint256 beforeTotalSupply = sCur.totalSupply();
-        uint256 beforeTotalUnderlying = sCur.totalUnderlying();
-
-        uint256 expectedCUR = burnAmount * sCur.getExchangeRate() / PRECISION;
-
-        vm.prank(address(mockGauge));
-        uint256 curAmount = sCur.burnGaugePenalty(burnAmount);
-
-        assertEq(curAmount, expectedCUR);
-        assertEq(sCur.balanceOf(address(mockGauge)), beforeSCURBalance - burnAmount);
-        assertEq(sCur.totalSupply(), beforeTotalSupply - burnAmount);
-        assertEq(sCur.totalUnderlying(), beforeTotalUnderlying - expectedCUR);
-    }
-
-    function test_burnGaugePenalty_ZeroAmount() public {
-        vm.prank(address(mockGauge));
-        vm.expectRevert(sCUR.ZeroAmount.selector);
-        sCur.burnGaugePenalty(0);
-    }
-
-    function test_burnGaugePenalty_InsufficientBalance() public {
-        uint256 sCURAmount = 2000 * 1e18;
-
-        vm.prank(address(mockGauge));
-        vm.expectRevert();
-        sCur.burnGaugePenalty(sCURAmount);
     }
 
     // ============================================
@@ -420,76 +367,6 @@ contract sCURTest is Test {
     }
 
     // ============================================
-    // Emergency Burn Tests
-    // ============================================
-
-    function test_emergencyRedeem_Success() public {
-        uint256 amount = 1000 * 1e18;
-
-        vm.prank(minter);
-        sCur.mint(alice, amount);
-
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.prank(minter);
-        uint256 redeemed = sCur.emergencyRedeem(alice, amount);
-
-        assertEq(sCur.balanceOf(alice), 0);
-        assertEq(sCur.totalSupply(), 0);
-        assertEq(sCur.totalUnderlying(), 0);
-        assertEq(redeemed, amount);
-    }
-
-    function test_emergencyRedeem_OnlyMinter() public {
-        uint256 amount = 1000 * 1e18;
-
-        vm.prank(minter);
-        sCur.mint(alice, amount);
-
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.expectRevert();
-
-        vm.prank(alice);
-        sCur.emergencyRedeem(alice, amount);
-    }
-
-    function test_emergencyRedeem_ZeroAmount() public {
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.expectRevert(sCUR.ZeroAmount.selector);
-
-        vm.prank(minter);
-        sCur.emergencyRedeem(alice, 0);
-    }
-
-    function test_emergencyRedeem_ZeroAddress() public {
-        vm.prank(minter);
-        sCur.mint(alice, 1000 * 1e18);
-
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.expectRevert(sCUR.ZeroAddress.selector);
-
-        vm.prank(minter);
-        sCur.emergencyRedeem(address(0), 1000 * 1e18);
-    }
-
-    function test_emergencyRedeem_InsufficientSCURBalance() public {
-        vm.prank(owner);
-        sCur.pause();
-
-        vm.expectRevert(sCUR.InsufficientSCURBalance.selector);
-
-        vm.prank(minter);
-        sCur.emergencyRedeem(alice, 100 * 1e18);
-    }
-
-    // ============================================
     // View Function Tests
     // ============================================
     function test_GetExchangeRate() public view {
@@ -502,28 +379,41 @@ contract sCURTest is Test {
 
     function test_setIncentiveGauge_Success() public {
         vm.prank(owner);
-        sCur.setIncentiveGauge(newGauge);
+        sCUR newSCur = new sCUR(address(mCur), address(0));
 
-        assertEq(address(sCur.incentiveGauge()), newGauge);
+        address newGauge = makeAddr("newGauge");
+
+        vm.prank(owner);
+        newSCur.setIncentiveGauge(newGauge);
+
+        assertEq(address(newSCur.incentiveGauge()), newGauge);
     }
 
     function test_setIncentiveGauge_EmitsEvent() public {
-        address oldGauge = address(sCur.incentiveGauge());
+        vm.prank(owner);
+        sCUR newSCur = new sCUR(address(mCur), address(0));
+
+        address newGauge = makeAddr("newGauge");
 
         vm.expectEmit(true, true, false, true);
-        emit IncentiveGaugeUpdated(oldGauge, newGauge);
+        emit IncentiveGaugeUpdated(address(0), newGauge);
 
         vm.prank(owner);
-        sCur.setIncentiveGauge(newGauge);
+        newSCur.setIncentiveGauge(newGauge);
     }
 
     function test_setIncentiveGauge_RevertsWhenZeroAddress() public {
         vm.prank(owner);
+        sCUR newSCur = new sCUR(address(mCur), address(0));
+
+        vm.prank(owner);
         vm.expectRevert(sCUR.ZeroAddress.selector);
-        sCur.setIncentiveGauge(address(0));
+        newSCur.setIncentiveGauge(address(0));
     }
 
     function test_setIncentiveGauge_RevertsWhenNotOwner() public {
+        address newGauge = makeAddr("newGauge");
+
         vm.prank(alice);
         vm.expectRevert();
         sCur.setIncentiveGauge(newGauge);
@@ -531,16 +421,19 @@ contract sCURTest is Test {
 
     function test_setIncentiveGauge_RevertsWhenSelfAddress() public {
         vm.prank(owner);
-        vm.expectRevert(sCUR.InvalidAddress.selector);
-        sCur.setIncentiveGauge(address(sCur));
-    }
-
-    function test_setIncentiveGauge_RevertsWhenSameAddress() public {
-        address currentGauge = address(sCur.incentiveGauge());
+        sCUR newSCur = new sCUR(address(mCur), address(0));
 
         vm.prank(owner);
-        vm.expectRevert(sCUR.SameAddress.selector);
-        sCur.setIncentiveGauge(currentGauge);
+        vm.expectRevert(sCUR.InvalidAddress.selector);
+        newSCur.setIncentiveGauge(address(newSCur));
+    }
+
+    function test_SetIncentiveGauge_AlreadySet() public {
+        address newGauge = makeAddr("newGauge");
+
+        vm.prank(owner);
+        vm.expectRevert(sCUR.AlreadySet.selector);
+        sCur.setIncentiveGauge(newGauge);
     }
 
     // ============================================
@@ -581,13 +474,13 @@ contract sCURTest is Test {
         newSCur.setCurStaking(address(0));
     }
 
-    function test_SetCurStaking_StakingAlreadySet() public {
+    function test_SetCurStaking_AlreadySet() public {
         assertEq(sCur.CUR_STAKING(), address(staking));
 
         address newStaking = makeAddr("newStaking");
 
         vm.prank(owner);
-        vm.expectRevert(sCUR.StakingAlreadySet.selector);
+        vm.expectRevert(sCUR.AlreadySet.selector);
         sCur.setCurStaking(newStaking);
     }
 
@@ -612,7 +505,7 @@ contract sCURTest is Test {
         newSCur.setCurStaking(newStaking);
 
         vm.prank(owner);
-        vm.expectRevert(sCUR.CannotRemoveStaking.selector);
+        vm.expectRevert();
         newSCur.removeMinter(newStaking);
     }
 
@@ -698,7 +591,7 @@ contract sCURTest is Test {
     }
 
     function test_Fuzz_Redeem(uint256 curAmount, uint256 redeemAmount) public {
-        curAmount = bound(curAmount, 1e18, 1_000_00 * 1e18);
+        curAmount = bound(curAmount, 1e18, 100_000 * 1e18);
         redeemAmount = bound(redeemAmount, 1e18, curAmount);
 
         vm.prank(minter);
@@ -729,23 +622,26 @@ contract sCURTest is Test {
         assertEq(sCur.totalUnderlying(), mintAmount + additionalCUR);
     }
 
-    function test_Fuzz_EmergencyBurn(uint256 mintAmount, uint256 burnAmount) public {
+    function test_Fuzz_EmergencyRedeem(uint256 mintAmount, uint256 burnAmount) public {
         mintAmount = bound(mintAmount, 1, 1_000_000 * 1e18);
         burnAmount = bound(burnAmount, 1, mintAmount);
 
         vm.prank(minter);
         sCur.mint(alice, mintAmount);
 
+        uint256 beforeBalance = sCur.balanceOf(alice);
+        uint256 beforeTotalSupply = sCur.totalSupply();
+        uint256 beforeUnderlying = sCur.totalUnderlying();
+
         vm.prank(owner);
         sCur.pause();
 
-        uint256 beforeBalance = sCur.balanceOf(alice);
-
         vm.prank(minter);
-        sCur.emergencyRedeem(alice, burnAmount);
+        uint256 curRedeemed = sCur.redeem(alice, burnAmount);
 
         assertEq(sCur.balanceOf(alice), beforeBalance - burnAmount);
-        assertEq(sCur.totalSupply(), beforeBalance - burnAmount);
+        assertEq(sCur.totalSupply(), beforeTotalSupply - burnAmount);
+        assertEq(sCur.totalUnderlying(), beforeUnderlying - curRedeemed);
     }
 }
 

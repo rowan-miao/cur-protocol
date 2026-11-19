@@ -15,10 +15,9 @@ contract AirdropTest is Test {
     address public charlie = makeAddr("charlie");
 
     uint256 public constant AIRDROP_AMOUNT = 1000 * 1e18;
-    uint256 public constant TOTAL_AIRDROP = 10000000 * 1e18;
+    uint256 public constant TOTAL_AIRDROP = 10_000_000 * 1e18;
 
     event Claimed(address indexed user, uint256 amount);
-    event AddWhitelist(address[] indexed users);
     event AddToWhitelist(address indexed user);
     event RemoveFromWhitelist(address indexed user);
     event Deposited(uint256 amount);
@@ -102,18 +101,6 @@ contract AirdropTest is Test {
         assertTrue(airdrop.isWhitelisted(charlie));
     }
 
-    function test_AddWhitelist_Event() public {
-        address[] memory users = new address[](2);
-        users[0] = alice;
-        users[1] = bob;
-
-        vm.prank(owner);
-        vm.expectEmit(true, false, false, true);
-        emit AddWhitelist(users);
-
-        airdrop.addWhitelist(users);
-    }
-
     function test_AddWhitelist_NotOwner() public {
         address[] memory users = new address[](2);
         users[0] = alice;
@@ -124,16 +111,29 @@ contract AirdropTest is Test {
         airdrop.addWhitelist(users);
     }
 
-    function test_AddWhitelist_SkipsZeroAddress() public {
+    function test_AddWhitelist_RevertsOnZeroAddress() public {
         address[] memory users = new address[](2);
         users[0] = alice;
         users[1] = address(0);
 
         vm.prank(owner);
+        vm.expectRevert(Airdrop.ZeroAddress.selector);
+        airdrop.addWhitelist(users);
+    }
+
+    function test_AddWhitelist_RevertsOnAlreadyWhitelisted() public {
+        vm.prank(owner);
+        airdrop.addToWhitelist(bob);
+
+        address[] memory users = new address[](2);
+        users[0] = alice;
+        users[1] = bob;
+
+        vm.prank(owner);
+        vm.expectRevert(Airdrop.AlreadyWhitelisted.selector);
         airdrop.addWhitelist(users);
 
-        assertTrue(airdrop.isWhitelisted(alice));
-        assertFalse(airdrop.isWhitelisted(address(0)));
+        assertFalse(airdrop.isWhitelisted(alice));
     }
 
     function test_AddWhitelist_EmptyArray() public {

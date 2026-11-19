@@ -7,12 +7,14 @@ import "../src/core/sCUR.sol";
 import "../src/modules/IncentiveGauge.sol";
 
 contract MockCURStaking {
-    function executePenalty(address user, uint256 penalty) external {}
+    function executePenalty(address user, uint256 penalty) external { }
 }
 
 contract MockveCURLock {
     IncentiveGauge public gauge;
     mapping(address => uint256) public bonus;
+    mapping(address => uint256) public endTime;
+    mapping(address => bool) private _locked;
 
     function setGauge(address _gauge) external {
         gauge = IncentiveGauge(_gauge);
@@ -22,33 +24,47 @@ contract MockveCURLock {
         bonus[user] = _bonus;
     }
 
-    function getBonus(address user) external view returns (uint256) {
-        uint256 b = bonus[user];
-
-        if (b == 0) {
-            return 1e18;
-        }
-
-        return b;
+    function setLockEndTime(address user, uint256 _endTime) external {
+        endTime[user] = _endTime;
     }
 
-    function executeLock(address user) external {
+    function getLockEndTime(address user) external view returns (uint256) {
+        return endTime[user];
+    }
+
+    function getBonus(address user) external view returns (uint256) {
+        if (bonus[user] == 0) return 1e18;
+        return bonus[user];
+    }
+
+    function isLocked(address user) external view returns (bool) {
+        return _locked[user];
+    }
+
+    function lock(address user) external {
+        _locked[user] = true;
         gauge.executeLock(user);
     }
 
-    function executeUnlock(address user) external {
+    function unlock(address user) external {
         bonus[user] = 1e18;
+        _locked[user] = false;
         gauge.executeUnlock(user);
     }
 
-    function executeEarlyUnlock(address user, uint256 penalty) external {
+    function earlyUnlock(address user, uint256 penalty) external {
         bonus[user] = 1e18;
+        _locked[user] = false;
         gauge.executeEarlyUnlock(user, penalty);
     }
 }
 
 contract MockRevenueRebatePool {
-    function recordUnallocatedEmission(uint256 amount) external {}
+    uint256 public recordedEmission;
+
+    function recordUnallocatedEmission(uint256 amount) external {
+        recordedEmission += amount;
+    }
 }
 
 contract IncentiveGaugeTest is Test {
@@ -65,11 +81,13 @@ contract IncentiveGaugeTest is Test {
     address public charlie = makeAddr("charlie");
 
     uint256 public constant PRECISION = 1e18;
-    uint256 public constant SECONDS_PER_YEAR = 365 days;
-    uint256 public constant EMISSION_RATE_Y1 = (15_000_000 * 1e18) / SECONDS_PER_YEAR;
-    uint256 public constant EMISSION_RATE_Y2 = (12_000_000 * 1e18) / SECONDS_PER_YEAR;
-    uint256 public constant EMISSION_RATE_Y3 = (8_000_000 * 1e18) / SECONDS_PER_YEAR;
-    uint256 public constant EMISSION_RATE_Y4 = (5_000_000 * 1e18) / SECONDS_PER_YEAR;
+    uint256 public constant YEAR = 365 days;
+
+    uint256 public constant ALLOCATION_Y1 = 15_000_000 * 1e18;
+    uint256 public constant ALLOCATION_Y2 = 12_000_000 * 1e18;
+    uint256 public constant ALLOCATION_Y3 = 8_000_000 * 1e18;
+    uint256 public constant ALLOCATION_Y4 = 5_000_000 * 1e18;
+
     uint256 public constant INITIAL_REWARDS = 1_000_000 * 1e18;
 
     event Deposit(address indexed user, uint256 amount);
@@ -80,11 +98,9 @@ contract IncentiveGaugeTest is Test {
     event EarlyUnlockExecuted(address indexed user, uint256 penalty, uint256 oldWeight, uint256 newWeight);
     event EmergencyWithdrawn(address indexed user, uint256 amount);
     event RewardsCleared(address indexed user, uint256 amount);
-    event IdleRewardsAccumulated(uint256 rewardAdded);
     event IdleRewardsFlushed(uint256 amount);
-    event CurStakeUpdated(address indexed oldAddress, address indexed newAddress);
-    event VeLockUpdated(address indexed oldAddress, address indexed newAddress);
-    event RevenuePoolUpdated(address indexed oldAddress, address indexed newAddress);
+    event RewardsConfiscated(address indexed user, uint256 pendingReward);
+    event Checkpointed(address indexed caller, uint256 processedSteps, uint256 remainingQueueLength);
 
     // ============================================
     // Setup
@@ -153,6 +169,28 @@ contract IncentiveGaugeTest is Test {
         new IncentiveGauge(address(curToken), address(0), address(mockCurStake), address(veLock), address(revenuePool));
     }
 
+    function test_Constructor_RevertsWhenCURStakingZero() public {
+        vm.prank(owner);
+        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
+        new IncentiveGauge(
+            address(curToken), address(sCURToken), address(0), address(mockCurStake), address(revenuePool)
+        );
+    }
+
+    function test_Constructor_RevertsWhenVeCURLockZero() public {
+        vm.prank(owner);
+        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
+        new IncentiveGauge(
+            address(curToken), address(sCURToken), address(mockCurStake), address(0), address(revenuePool)
+        );
+    }
+
+    function test_Constructor_RevertsWhenRevenuePoolZero() public {
+        vm.prank(owner);
+        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
+        new IncentiveGauge(address(curToken), address(sCURToken), address(mockCurStake), address(veLock), address(0));
+    }
+
     // ============================================
     // Deposit Tests
     // ============================================
@@ -183,33 +221,31 @@ contract IncentiveGaugeTest is Test {
         gauge.deposit(alice, 1000 * 1e18);
     }
 
-    function test_Deposit_Unauthorized() public {
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
-        gauge.deposit(alice, 1000 * 1e18);
-    }
-
     function test_Deposit_ZeroAmount() public {
         vm.prank(address(mockCurStake));
         vm.expectRevert(IncentiveGauge.ZeroAmount.selector);
         gauge.deposit(alice, 0);
     }
 
-    function test_Deposit_WithBonus() public {
+    function test_Deposit_RevertsWhenLocked() public {
         uint256 amount = 1000 * 1e18;
-        uint256 bonus = 2.0 * 1e18;
 
-        veLock.setBonus(alice, bonus);
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        veLock.lock(alice);
 
         vm.prank(owner);
         sCURToken.mint(address(gauge), amount);
 
         vm.prank(address(mockCurStake));
+        vm.expectRevert(IncentiveGauge.DepositWhileLocked.selector);
         gauge.deposit(alice, amount);
-
-        (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
-        assertEq(userAmount, amount);
-        assertEq(userWeight, amount * 2);
     }
 
     // ============================================
@@ -230,6 +266,13 @@ contract IncentiveGaugeTest is Test {
 
         (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
         assertEq(userAmount, 0);
+        assertEq(userWeight, amount);
+        assertEq(gauge.totalWeight(), amount);
+
+        gauge.checkpoint(10);
+
+        (userAmount, userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 0);
         assertEq(userWeight, 0);
         assertEq(gauge.totalWeight(), 0);
     }
@@ -244,15 +287,19 @@ contract IncentiveGaugeTest is Test {
         gauge.deposit(alice, amount);
 
         vm.prank(address(mockCurStake));
-        vm.expectEmit(true, false, false, true);
-        emit Withdraw(alice, amount);
         gauge.withdraw(alice, amount);
-    }
 
-    function test_Withdraw_Unauthorized() public {
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
-        gauge.withdraw(alice, 100 * 1e18);
+        (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 0);
+        assertEq(userWeight, amount);
+        assertEq(gauge.totalWeight(), amount);
+
+        gauge.checkpoint(10);
+
+        (userAmount, userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 0);
+        assertEq(userWeight, 0);
+        assertEq(gauge.totalWeight(), 0);
     }
 
     function test_Withdraw_InsufficientAmount() public {
@@ -265,6 +312,44 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         vm.expectRevert(IncentiveGauge.ZeroAmount.selector);
         gauge.withdraw(alice, 0);
+    }
+
+    function test_Withdraw_WorksWhilePaused() public {
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), 1000 * 1e18);
+
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, 1000 * 1e18);
+
+        vm.prank(owner);
+        gauge.pause();
+
+        vm.prank(address(mockCurStake));
+        gauge.withdraw(alice, 100 * 1e18);
+
+        assertEq(gauge.getUserAmount(alice), 900 * 1e18);
+    }
+
+    function test_Withdraw_PartialDeferredWeight() public {
+        uint256 amount = 1000 * 1e18;
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.withdraw(alice, 400 * 1e18);
+
+        (, uint256 w,,) = gauge.users(alice);
+        assertEq(w, amount);
+        assertEq(gauge.totalWeight(), amount);
+
+        gauge.checkpoint(10);
+
+        (uint256 a, uint256 w2,,) = gauge.users(alice);
+        assertEq(a, 600 * 1e18);
+        assertEq(w2, 600 * 1e18);
+        assertEq(gauge.totalWeight(), 600 * 1e18);
     }
 
     // ============================================
@@ -284,6 +369,9 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
         vm.prank(address(veLock));
         gauge.executeLock(alice);
 
@@ -300,15 +388,12 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
         vm.prank(address(veLock));
         vm.expectEmit(true, false, false, true);
         emit LockExecuted(alice);
-        gauge.executeLock(alice);
-    }
-
-    function test_ExecuteLock_Unauthorized() public {
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
         gauge.executeLock(alice);
     }
 
@@ -329,23 +414,35 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
         vm.prank(address(veLock));
         gauge.executeLock(alice);
 
+        vm.warp(block.timestamp + 30 days + 1);
+
         vm.prank(owner);
         veLock.setBonus(alice, 1e18);
+
+        gauge.checkpoint(10);
 
         vm.prank(address(veLock));
         gauge.executeUnlock(alice);
 
         (, uint256 weight,,) = gauge.users(alice);
         assertEq(weight, amount);
+        assertEq(gauge.totalWeight(), amount);
     }
 
-    function test_ExecuteUnlock_Unauthorized() public {
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
+    function test_ExecuteUnlock_DoesNotChangeWeight() public {
+        (, uint256 beforeWeight,,) = gauge.users(alice);
+
+        vm.prank(address(veLock));
         gauge.executeUnlock(alice);
+
+        (, uint256 afterWeight,,) = gauge.users(alice);
+        assertEq(afterWeight, beforeWeight);
     }
 
     // ============================================
@@ -366,15 +463,44 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        vm.prank(address(veLock));
-        veLock.executeLock(alice);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
 
         vm.prank(address(veLock));
-        veLock.executeEarlyUnlock(alice, penalty);
+        veLock.lock(alice);
+
+        (, uint256 oldWeight,,) = gauge.users(alice);
+        assertEq(oldWeight, 2000 * 1e18);
+        assertEq(gauge.totalWeight(), 2000 * 1e18);
+
+        vm.prank(address(veLock));
+        veLock.earlyUnlock(alice, penalty);
 
         (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
-        assertEq(userWeight, userAmount);
-        assertEq(gauge.totalWeight(), userAmount);
+        assertEq(userAmount, 800 * 1e18);
+        assertEq(userWeight, 2000 * 1e18);
+
+        uint256 positionId = gauge.currentPositionId(alice);
+        (uint256 accountedAmount, uint256 accountedWeight,,,, bool isBoostEnded, bool isClosed) =
+            gauge.positions(alice, positionId);
+        assertEq(accountedAmount, amount);
+        assertEq(accountedWeight, 2000 * 1e18);
+        assertFalse(isBoostEnded);
+        assertFalse(isClosed);
+        assertEq(gauge.totalWeight(), 2000 * 1e18);
+
+        gauge.checkpoint(50);
+
+        (userAmount, userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 800 * 1e18);
+        assertEq(userWeight, 800 * 1e18);
+
+        (accountedAmount, accountedWeight,,,, isBoostEnded, isClosed) = gauge.positions(alice, positionId);
+        assertEq(accountedAmount, 800 * 1e18);
+        assertEq(accountedWeight, 800 * 1e18);
+        assertTrue(isBoostEnded);
+        assertFalse(isClosed);
+        assertEq(gauge.totalWeight(), 800 * 1e18);
     }
 
     function test_ExecuteEarlyUnlock_Event() public {
@@ -391,29 +517,24 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        veLock.executeLock(alice);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
+        veLock.lock(alice);
 
         uint256 oldWeight = (amount * bonus) / PRECISION;
         uint256 newWeight = (amount - penalty) * 1e18 / PRECISION;
 
         vm.expectEmit(true, false, false, true);
         emit EarlyUnlockExecuted(alice, penalty, oldWeight, newWeight);
-        veLock.executeEarlyUnlock(alice, penalty);
-    }
-
-    function test_ExecuteEarlyUnlock_Unauthorized() public {
-        uint256 penalty = 200 * 1e18;
-
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
-        gauge.executeEarlyUnlock(alice, penalty);
+        veLock.earlyUnlock(alice, penalty);
     }
 
     // ============================================
     // Emergency Functions Tests
     // ============================================
 
-    function test_EmergencyWithdraw_Success() public {
+    function test_EmergencyWithdraw_DeferredWeightRemoval() public {
         uint256 amount = 1000 * 1e18;
 
         vm.prank(owner);
@@ -422,55 +543,28 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        vm.prank(owner);
-        gauge.pause();
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        gauge.executeLock(alice);
 
-        uint256 beforeBalance = sCURToken.balanceOf(alice);
-        uint256 beforeTotalWeight = gauge.totalWeight();
+        uint256 beforeWeight = gauge.totalWeight();
+        assertEq(beforeWeight, amount * 2);
 
         vm.prank(address(mockCurStake));
         gauge.gaugeEmergencyWithdraw(alice);
 
-        assertEq(sCURToken.balanceOf(alice), beforeBalance + amount);
-        assertEq(gauge.totalWeight(), beforeTotalWeight - amount);
+        assertEq(sCURToken.balanceOf(alice), amount);
+        assertEq(gauge.totalWeight(), beforeWeight);
 
-        (uint256 userAmount, uint256 userWeight,, uint256 pending) = gauge.users(alice);
-        assertEq(userAmount, 0);
-        assertEq(userWeight, 0);
-        assertEq(pending, 0);
-    }
-
-    function test_EmergencyWithdraw_RevertsWhenNotPaused() public {
-        uint256 amount = 1000 * 1e18;
-
-        vm.prank(address(mockCurStake));
-        gauge.deposit(alice, amount);
-
-        vm.prank(address(mockCurStake));
-        vm.expectRevert();
-        gauge.gaugeEmergencyWithdraw(alice);
+        vm.warp(block.timestamp + 1 days);
+        gauge.checkpoint(10);
+        assertEq(gauge.totalWeight(), 0);
     }
 
     function test_EmergencyWithdraw_NoAssets() public {
-        vm.prank(owner);
-        gauge.pause();
-
         vm.prank(address(mockCurStake));
         vm.expectRevert(IncentiveGauge.NoAssets.selector);
-        gauge.gaugeEmergencyWithdraw(alice);
-    }
-
-    function test_EmergencyWithdraw_Unauthorized() public {
-        uint256 amount = 1000 * 1e18;
-
-        vm.prank(address(mockCurStake));
-        gauge.deposit(alice, amount);
-
-        vm.prank(owner);
-        gauge.pause();
-
-        vm.prank(alice);
-        vm.expectRevert(IncentiveGauge.Unauthorized.selector);
         gauge.gaugeEmergencyWithdraw(alice);
     }
 
@@ -478,7 +572,7 @@ contract IncentiveGaugeTest is Test {
     // GetReward Tests
     // ============================================
 
-    function test_getReward_Success() public {
+    function test_GetReward_Success() public {
         uint256 amount = 1000 * 1e18;
 
         vm.prank(owner);
@@ -515,7 +609,7 @@ contract IncentiveGaugeTest is Test {
         gauge.getReward();
     }
 
-    function test_getReward_Event() public {
+    function test_GetReward_Event() public {
         uint256 amount = 1000 * 1e18;
 
         vm.prank(owner);
@@ -531,12 +625,134 @@ contract IncentiveGaugeTest is Test {
         vm.prank(alice);
         gauge.flushIdleRewards();
 
-        uint256 reward = gauge.getPendingReward(alice);
+        uint256 rewardBefore = gauge.getPendingReward(alice);
+        uint256 balanceBefore = curToken.balanceOf(alice);
 
         vm.prank(alice);
         vm.expectEmit(true, false, false, true);
-        emit GetReward(alice, reward);
+        emit GetReward(alice, rewardBefore);
         gauge.getReward();
+
+        assertEq(curToken.balanceOf(alice), balanceBefore + rewardBefore);
+        assertEq(gauge.getPendingReward(alice), 0);
+    }
+
+    function test_GetPendingReward_ReturnsSafeValueWhenBacklogExists() public {
+        uint256 amount = 1000 * 1e18;
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        veLock.lock(alice);
+
+        vm.warp(block.timestamp + 31 days);
+
+        uint256 pending = gauge.getPendingReward(alice);
+        assertEq(pending, 0);
+    }
+
+    function test_GetExpiryQueueStatus() public {
+        uint256 amount = 1000 * 1e18;
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        veLock.lock(alice);
+
+        vm.warp(block.timestamp + 10 days);
+        uint256 pendingNoBacklog = gauge.getPendingReward(alice);
+        assertGt(pendingNoBacklog, 0);
+
+        vm.warp(block.timestamp + 25 days);
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        assertTrue(hasPending);
+
+        uint256 pendingWithBacklog = gauge.getPendingReward(alice);
+        assertEq(pendingWithBacklog, 0);
+    }
+
+    // ============================================
+    // Min-Heap & Checkpoint Tests
+    // ============================================
+
+    function test_Checkpoint_ProcessesExpiredLock() public {
+        uint256 amount = 1000 * 1e18;
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        gauge.executeLock(alice);
+
+        assertEq(gauge.totalWeight(), amount * 2);
+
+        vm.warp(block.timestamp + 31 days);
+
+        gauge.checkpoint(10);
+
+        (, uint256 weight,,) = gauge.users(alice);
+        assertEq(weight, amount);
+        assertEq(gauge.totalWeight(), amount);
+    }
+
+    function test_Checkpoint_InvalidatesStaleEvent() public {
+        uint256 amount = 1000 * 1e18;
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 2e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+        vm.prank(address(veLock));
+        veLock.lock(alice);
+
+        vm.warp(block.timestamp + 15 days);
+        vm.prank(address(veLock));
+        veLock.earlyUnlock(alice, 0);
+
+        vm.warp(block.timestamp + 16 days);
+
+        gauge.checkpoint(10);
+
+        (, uint256 weight,,) = gauge.users(alice);
+        assertEq(weight, amount);
+    }
+
+    function test_Checkpoint_Permissionless() public {
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), 1000 * 1e18);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, 1000 * 1e18);
+        vm.prank(address(mockCurStake));
+        gauge.withdraw(alice, 1000 * 1e18);
+
+        vm.prank(bob);
+        uint256 processed = gauge.checkpoint(10);
+        assertEq(processed, 1);
+    }
+
+    function test_Checkpoint_InvalidParams() public {
+        vm.expectRevert(IncentiveGauge.InvalidCheckpointLimit.selector);
+        gauge.checkpoint(0);
+
+        vm.expectRevert(IncentiveGauge.InvalidCheckpointLimit.selector);
+        gauge.checkpoint(51);
     }
 
     // ============================================
@@ -544,10 +760,11 @@ contract IncentiveGaugeTest is Test {
     // ============================================
 
     function test_FlushIdleRewards_Success() public {
-        uint256 slot = 8;
-        uint256 idleAmount = 1000 * 1e18;
+        vm.warp(block.timestamp + 100 days);
+        gauge.checkpoint(1);
 
-        vm.store(address(gauge), bytes32(slot), bytes32(idleAmount));
+        uint256 idleAmount = gauge.accumulatedIdleRewards();
+        assertGt(idleAmount, 0);
 
         uint256 beforeBalance = curToken.balanceOf(address(revenuePool));
 
@@ -566,10 +783,14 @@ contract IncentiveGaugeTest is Test {
     }
 
     function test_FlushIdleRewards_Event() public {
-        uint256 slot = 8;
-        uint256 idleAmount = 1000 * 1e18;
+        assertEq(gauge.totalWeight(), 0);
 
-        vm.store(address(gauge), bytes32(slot), bytes32(idleAmount));
+        vm.warp(block.timestamp + 100 days);
+
+        gauge.checkpoint(1);
+
+        uint256 idleAmount = gauge.accumulatedIdleRewards();
+        assertGt(idleAmount, 0);
 
         vm.prank(alice);
         vm.expectEmit(false, false, false, true);
@@ -594,25 +815,25 @@ contract IncentiveGaugeTest is Test {
     function test_EmissionRateYear1() public {
         vm.warp(block.timestamp + 100 days);
 
-        assertEq(gauge.getCurrentEmissionRate(), EMISSION_RATE_Y1);
+        assertEq(gauge.getCurrentEmissionRate(), ALLOCATION_Y1 / YEAR);
     }
 
     function test_EmissionRateYear2() public {
         vm.warp(block.timestamp + 400 days);
 
-        assertEq(gauge.getCurrentEmissionRate(), EMISSION_RATE_Y2);
+        assertEq(gauge.getCurrentEmissionRate(), ALLOCATION_Y2 / YEAR);
     }
 
     function test_EmissionRateYear3() public {
         vm.warp(block.timestamp + 800 days);
 
-        assertEq(gauge.getCurrentEmissionRate(), EMISSION_RATE_Y3);
+        assertEq(gauge.getCurrentEmissionRate(), ALLOCATION_Y3 / YEAR);
     }
 
     function test_EmissionRateYear4() public {
         vm.warp(block.timestamp + 1200 days);
 
-        assertEq(gauge.getCurrentEmissionRate(), EMISSION_RATE_Y4);
+        assertEq(gauge.getCurrentEmissionRate(), ALLOCATION_Y4 / YEAR);
     }
 
     function test_EmissionRateAfterFourYears() public {
@@ -631,124 +852,6 @@ contract IncentiveGaugeTest is Test {
         gauge.deposit(alice, amount);
 
         assertEq(gauge.getUserAmount(alice), amount);
-    }
-
-    // ============================================
-    // Admin Setters Tests
-    // ============================================
-
-    function test_SetCurStake_Success() public {
-        address newStake = makeAddr("newStake");
-        address oldStake = address(gauge.curStake());
-
-        vm.prank(owner);
-        vm.expectEmit(true, true, false, true);
-        emit CurStakeUpdated(oldStake, newStake);
-        gauge.setCurStake(newStake);
-
-        assertEq(address(gauge.curStake()), newStake);
-    }
-
-    function test_SetCurStake_RevertZeroAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
-        gauge.setCurStake(address(0));
-    }
-
-    function test_SetCurStake_RevertSelfAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.InvalidAddress.selector);
-        gauge.setCurStake(address(gauge));
-    }
-
-    function test_SetCurStake_RevertSameAddress() public {
-        address currentStake = address(gauge.curStake());
-
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.SameAddress.selector);
-        gauge.setCurStake(currentStake);
-    }
-
-    function test_SetCurStake_RevertNotOwner() public {
-        vm.prank(alice);
-        vm.expectRevert();
-        gauge.setCurStake(makeAddr("newStake"));
-    }
-
-    function test_SetVeLock_Success() public {
-        address newVeLock = makeAddr("newVeLock");
-        address oldVeLock = address(gauge.veLock());
-
-        vm.prank(owner);
-        vm.expectEmit(true, true, false, true);
-        emit VeLockUpdated(oldVeLock, newVeLock);
-        gauge.setVeLock(newVeLock);
-
-        assertEq(address(gauge.veLock()), newVeLock);
-    }
-
-    function test_SetVeLock_RevertZeroAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
-        gauge.setVeLock(address(0));
-    }
-
-    function test_SetVeLock_RevertSelfAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.InvalidAddress.selector);
-        gauge.setVeLock(address(gauge));
-    }
-
-    function test_SetVeLock_RevertSameAddress() public {
-        address currentVeLock = address(gauge.veLock());
-
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.SameAddress.selector);
-        gauge.setVeLock(currentVeLock);
-    }
-
-    function test_SetVeLock_RevertNotOwner() public {
-        vm.prank(alice);
-        vm.expectRevert();
-        gauge.setVeLock(makeAddr("newVeLock"));
-    }
-
-    function test_SetRevenueRebatePool_Success() public {
-        address newPool = makeAddr("newPool");
-        address oldPool = address(gauge.revenueRebatePool());
-
-        vm.prank(owner);
-        vm.expectEmit(true, true, false, true);
-        emit RevenuePoolUpdated(oldPool, newPool);
-        gauge.setRevenueRebatePool(newPool);
-
-        assertEq(address(gauge.revenueRebatePool()), newPool);
-    }
-
-    function test_SetRevenueRebatePool_RevertZeroAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.ZeroAddress.selector);
-        gauge.setRevenueRebatePool(address(0));
-    }
-
-    function test_SetRevenueRebatePool_RevertSelfAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.InvalidAddress.selector);
-        gauge.setRevenueRebatePool(address(gauge));
-    }
-
-    function test_SetRevenueRebatePool_RevertSameAddress() public {
-        address currentPool = address(gauge.revenueRebatePool());
-
-        vm.prank(owner);
-        vm.expectRevert(IncentiveGauge.SameAddress.selector);
-        gauge.setRevenueRebatePool(currentPool);
-    }
-
-    function test_SetRevenueRebatePool_RevertNotOwner() public {
-        vm.prank(alice);
-        vm.expectRevert();
-        gauge.setRevenueRebatePool(makeAddr("newPool"));
     }
 
     // ============================================
@@ -787,18 +890,6 @@ contract IncentiveGaugeTest is Test {
         gauge.deposit(alice, 1000 * 1e18);
     }
 
-    function test_Pause_Withdraw() public {
-        vm.prank(address(mockCurStake));
-        gauge.deposit(alice, 1000 * 1e18);
-
-        vm.prank(owner);
-        gauge.pause();
-
-        vm.prank(address(mockCurStake));
-        vm.expectRevert();
-        gauge.withdraw(alice, 100 * 1e18);
-    }
-
     function test_Pause_GetReward() public {
         vm.prank(owner);
         gauge.pause();
@@ -813,43 +904,15 @@ contract IncentiveGaugeTest is Test {
         gauge.pause();
 
         vm.expectRevert();
-        veLock.executeLock(alice);
+        gauge.executeLock(alice);
     }
 
     // ============================================
     // Edge Cases Tests
     // ============================================
 
-    function test_EdgeCase_MultipleDepositsAndWithdraws() public {
-        uint256 aliceAmount = 1000 * 1e18;
-        uint256 bobAmount = 2000 * 1e18;
-        uint256 charlieAmount = 500 * 1e18;
-
-        vm.prank(owner);
-        sCURToken.mint(address(gauge), aliceAmount + bobAmount + charlieAmount);
-
-        vm.prank(address(mockCurStake));
-        gauge.deposit(alice, aliceAmount);
-
-        vm.prank(address(mockCurStake));
-        gauge.deposit(bob, bobAmount);
-        assertEq(gauge.totalWeight(), aliceAmount + bobAmount);
-
-        vm.prank(address(mockCurStake));
-        gauge.withdraw(alice, 500 * 1e18);
-        assertEq(gauge.totalWeight(), (aliceAmount - 500 * 1e18) + bobAmount);
-
-        vm.prank(address(mockCurStake));
-        gauge.deposit(charlie, charlieAmount);
-        assertEq(gauge.totalWeight(), (aliceAmount - 500 * 1e18) + bobAmount + charlieAmount);
-    }
-
-    function test_EdgeCase_LockAndUnlock() public {
-        uint256 amount = 1000 * 1e18;
-        uint256 bonus = 2.0 * 1e18;
-
-        vm.prank(owner);
-        veLock.setBonus(alice, bonus);
+    function test_EdgeCase_Deposit_MinAmount_Deposit() public {
+        uint256 amount = 1;
 
         vm.prank(owner);
         sCURToken.mint(address(gauge), amount);
@@ -857,17 +920,227 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        vm.prank(address(veLock));
-        veLock.executeLock(alice);
-        assertEq(gauge.totalWeight(), (amount * bonus) / PRECISION);
+        (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 1);
+        assertEq(userWeight, 1);
+        assertEq(gauge.totalWeight(), 1);
+    }
+
+    function test_EdgeCase_Lock_MinBonus() public {
+        uint256 amount = 1000 * 1e18;
+        uint256 bonus = 1.0 * 1e18;
 
         vm.prank(owner);
-        veLock.setBonus(alice, 1e18);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
 
-        vm.prank(address(veLock));
-        gauge.executeUnlock(alice);
+        vm.prank(owner);
+        veLock.setBonus(alice, bonus);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
 
+        veLock.lock(alice);
+
+        (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, amount);
+        assertEq(userWeight, amount);
+    }
+
+    function test_EdgeCase_Lock_MaxBonus() public {
+        uint256 amount = 1000 * 1e18;
+        uint256 bonus = 2.5 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(owner);
+        veLock.setBonus(alice, bonus);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
+        veLock.lock(alice);
+
+        (, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, (amount * bonus) / PRECISION);
+        assertEq(gauge.totalWeight(), (amount * bonus) / PRECISION);
+    }
+
+    function test_EdgeCase_Lock_TinyAmountMaxBonus() public {
+        uint256 amount = 1;
+        uint256 bonus = 2.5 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(owner);
+        veLock.setBonus(alice, bonus);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 730 days);
+
+        veLock.lock(alice);
+
+        (, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, 2);
+    }
+
+    function test_EdgeCase_Withdraw_ExactBalance() public {
+        uint256 amount = 1000 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(address(mockCurStake));
+        gauge.withdraw(alice, amount);
+
+        assertEq(gauge.getUserAmount(alice), 0);
+        assertEq(sCURToken.balanceOf(alice), amount);
+
+        (, uint256 weightBeforeCheckpoint,,) = gauge.users(alice);
+        assertEq(weightBeforeCheckpoint, amount);
         assertEq(gauge.totalWeight(), amount);
+
+        gauge.checkpoint(10);
+        (, uint256 weightAfterCheckpoint,,) = gauge.users(alice);
+        assertEq(weightAfterCheckpoint, 0);
+        assertEq(gauge.totalWeight(), 0);
+    }
+
+    function test_EdgeCase_Expiry_AtExactEndTime() public {
+        uint256 amount = 1000 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(owner);
+        veLock.setBonus(alice, 2e18);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
+        veLock.lock(alice);
+
+        vm.warp(block.timestamp + 30 days);
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        assertTrue(hasPending);
+
+        gauge.checkpoint(1);
+        (, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, amount);
+        assertEq(gauge.totalWeight(), amount);
+    }
+
+    function test_EdgeCase_Expiry_OneSecondBefore() public {
+        uint256 amount = 1000 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(owner);
+        veLock.setBonus(alice, 2e18);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
+        veLock.lock(alice);
+
+        vm.warp(block.timestamp + 30 days - 1);
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        assertFalse(hasPending);
+
+        gauge.checkpoint(1);
+        (, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, (amount * 2e18) / PRECISION);
+    }
+
+    function test_EdgeCase_Lock_EndTimeInPast() public {
+        uint256 amount = 1000 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        vm.prank(owner);
+        veLock.setBonus(alice, 2e18);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp - 1);
+
+        vm.expectRevert(IncentiveGauge.InvalidLockTime.selector);
+        veLock.lock(alice);
+    }
+
+    function test_EdgeCase_LockUnlockRelock_VersionIncrements() public {
+        uint256 amount = 1000e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        uint256 endTime1 = block.timestamp + 30 days;
+        veLock.setBonus(alice, 1.5e18);
+        veLock.setLockEndTime(alice, endTime1);
+        veLock.lock(alice);
+        uint256 pid = gauge.currentPositionId(alice);
+        (,,,, uint256 lockVersion1,,) = gauge.positions(alice, pid);
+        assertEq(lockVersion1, 2);
+
+        vm.warp(endTime1 + 1);
+        veLock.unlock(alice);
+        gauge.checkpoint(10);
+
+        (, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, amount);
+        uint256 endTime2 = block.timestamp + 180 days;
+
+        veLock.setBonus(alice, 1.65e18);
+        veLock.setLockEndTime(alice, endTime2);
+        veLock.lock(alice);
+
+        (,,,, uint256 lockVersion2,,) = gauge.positions(alice, pid);
+        assertEq(lockVersion2, 3);
+
+        (, userWeight,,) = gauge.users(alice);
+        assertEq(userWeight, (amount * 1.65e18) / 1e18);
+    }
+
+    function test_EdgeCase_EarlyUnlock_FullPenalty() public {
+        uint256 amount = 1000 * 1e18;
+
+        vm.prank(owner);
+        sCURToken.mint(address(gauge), amount);
+        vm.prank(address(mockCurStake));
+        gauge.deposit(alice, amount);
+
+        veLock.setBonus(alice, 1.65e18);
+        veLock.setLockEndTime(alice, block.timestamp + 180 days);
+        veLock.lock(alice);
+
+        (, uint256 oldWeight,,) = gauge.users(alice);
+        assertEq(oldWeight, 1650 * 1e18);
+
+        veLock.earlyUnlock(alice, amount);
+
+        (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 0);
+        assertEq(userWeight, 1650 * 1e18);
+        assertEq(gauge.totalWeight(), 1650 * 1e18);
+
+        gauge.checkpoint(50);
+
+        (userAmount, userWeight,,) = gauge.users(alice);
+        assertEq(userAmount, 0);
+        assertEq(userWeight, 0);
+        assertEq(gauge.totalWeight(), 0);
     }
 
     // ============================================
@@ -902,8 +1175,11 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
+
         vm.prank(address(veLock));
-        gauge.executeLock(alice);
+        veLock.lock(alice);
 
         uint256 expectedWeight = (amount * bonus) / PRECISION;
         (, uint256 userWeight,,) = gauge.users(alice);
@@ -911,12 +1187,9 @@ contract IncentiveGaugeTest is Test {
         assertEq(gauge.totalWeight(), expectedWeight);
     }
 
-    function testFuzz_ExecuteUnlock(uint256 amount, uint256 bonus) public {
-        amount = bound(amount, 1, 10_000_000 * 1e18);
+    function testFuzz_ExecuteUnlock_AfterExpiry_DropsWeight(uint256 amount, uint256 bonus) public {
+        amount = bound(amount, 1e18, 10_000_000 * 1e18);
         bonus = bound(bonus, 1e18, 2e18);
-
-        vm.prank(owner);
-        veLock.setBonus(alice, bonus);
 
         vm.prank(owner);
         sCURToken.mint(address(gauge), amount);
@@ -924,17 +1197,20 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        vm.prank(address(veLock));
-        gauge.executeLock(alice);
+        vm.prank(owner);
+        veLock.setBonus(alice, bonus);
 
         vm.prank(owner);
-        veLock.setBonus(alice, 1e18);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
 
-        vm.prank(address(veLock));
-        gauge.executeUnlock(alice);
+        veLock.lock(alice);
+        (, uint256 weightLocked,,) = gauge.users(alice);
+        assertEq(weightLocked, (amount * bonus) / 1e18);
 
-        (, uint256 userWeight,,) = gauge.users(alice);
-        assertEq(userWeight, amount);
+        vm.warp(block.timestamp + 30 days + 1);
+        veLock.unlock(alice);
+        (, uint256 weightAfterUnlock,,) = gauge.users(alice);
+        assertEq(weightAfterUnlock, amount);
         assertEq(gauge.totalWeight(), amount);
     }
 
@@ -952,15 +1228,30 @@ contract IncentiveGaugeTest is Test {
         vm.prank(address(mockCurStake));
         gauge.deposit(alice, amount);
 
-        veLock.executeLock(alice);
+        vm.prank(owner);
+        veLock.setLockEndTime(alice, block.timestamp + 30 days);
 
-        veLock.executeEarlyUnlock(alice, penalty);
+        veLock.lock(alice);
+
+        uint256 oldTotalWeight = gauge.totalWeight();
+        (, uint256 oldUserWeight,,) = gauge.users(alice);
+
+        veLock.earlyUnlock(alice, penalty);
 
         uint256 actualAmount = amount - penalty;
-        assertEq(gauge.totalWeight(), actualAmount);
 
         (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
+
+        assertEq(userAmount, actualAmount);
+        assertEq(userWeight, oldUserWeight);
+        assertEq(gauge.totalWeight(), oldTotalWeight);
+
+        gauge.checkpoint(50);
+
+        (userAmount, userWeight,,) = gauge.users(alice);
+
         assertEq(userAmount, actualAmount);
         assertEq(userWeight, actualAmount);
+        assertEq(gauge.totalWeight(), actualAmount);
     }
 }

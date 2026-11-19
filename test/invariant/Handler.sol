@@ -12,7 +12,7 @@ import "../../src/modules/IncentiveGauge.sol";
 import "../../src/modules/RevenueRebatePool.sol";
 
 contract MockERC721 is ERC721 {
-    constructor() ERC721("Mock", "M") {}
+    constructor() ERC721("Mock", "M") { }
 
     function mint(address to, uint256 tokenId) external {
         _mint(to, tokenId);
@@ -31,6 +31,7 @@ contract Handler is Test {
     MockERC721 public mockHighNFT;
 
     address public owner;
+    uint256 public lastRPT;
 
     address[] public actors;
     uint256 private nextTokenId = 1;
@@ -81,6 +82,13 @@ contract Handler is Test {
         if (veLock.isLocked(actor)) return;
 
         amount = bound(amount, 1, balance);
+
+        uint256 reserve = balance / 100;
+        if (amount > balance - reserve) {
+            amount = balance - reserve;
+        }
+        if (amount == 0) return;
+
         vm.prank(actor);
         staking.unstake(amount);
     }
@@ -90,6 +98,9 @@ contract Handler is Test {
         uint256 balance = sCURToken.balanceOf(actor);
         if (balance == 0) return;
         if (veLock.isLocked(actor)) return;
+
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        if (hasPending) return;
 
         amount = bound(amount, 1, balance);
         vm.startPrank(actor);
@@ -152,6 +163,11 @@ contract Handler is Test {
 
     function getReward(uint256 actorSeed) external {
         address actor = actors[actorSeed % actors.length];
+        if (gauge.paused()) return;
+        if (gauge.getUserAmount(actor) == 0) return;
+        (,, bool hasPending) = gauge.getExpiryQueueStatus();
+        if (hasPending) return;
+        if (gauge.getPendingReward(actor) == 0) return;
 
         vm.prank(actor);
         gauge.getReward();
@@ -180,6 +196,9 @@ contract Handler is Test {
     function injectRevenue(uint256 actorSeed, uint256 amount) external {
         address actor = actors[actorSeed % actors.length];
         amount = bound(amount, 1e12, 1000 * 1e18);
+        if (sCURToken.totalSupply() == 0) return;
+        if (sCURToken.getExchangeRate() > 1e21) return;
+
         curToken.transfer(actor, amount);
 
         vm.startPrank(actor);
@@ -188,7 +207,7 @@ contract Handler is Test {
         vm.stopPrank();
 
         vm.prank(owner);
-        try revenue.injectToSCUR(amount) {} catch {}
+        revenue.injectToSCUR(amount);
     }
 
     function warp(uint256 seconds_) external {
@@ -202,5 +221,35 @@ contract Handler is Test {
 
     function getActor(uint256 i) external view returns (address) {
         return actors[i];
+    }
+
+    function checkpoint(uint256 maxSteps) external {
+        maxSteps = bound(maxSteps, 1, 50);
+        gauge.checkpoint(maxSteps);
+    }
+
+    function emergencyWithdraw(uint256 actorSeed) external {
+        address actor = actors[actorSeed % actors.length];
+        if (gauge.getUserAmount(actor) == 0) return;
+
+        vm.prank(owner);
+        staking.pause();
+
+        vm.prank(actor);
+        staking.emergencyWithdraw();
+
+        vm.prank(owner);
+        staking.unpause();
+    }
+
+    function flushIdleRewards() external {
+        if (gauge.paused()) return;
+        if (gauge.accumulatedIdleRewards() == 0) return;
+
+        gauge.flushIdleRewards();
+    }
+
+    function _snapshotRPT() internal {
+        lastRPT = gauge.rewardPerToken();
     }
 }

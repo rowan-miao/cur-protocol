@@ -205,6 +205,7 @@ contract CURTokenTest is Test {
 
         vm.prank(owner);
         token.transfer(alice, 1000 * 1e18);
+
         assertEq(token.balanceOf(alice), 1000 * 1e18);
     }
 
