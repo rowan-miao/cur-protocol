@@ -1672,14 +1672,10 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 7 | 部署RevenueRebatePool | 传入 Token、sCUR、Staking |
 | 8 | 授权 Minter | sCURToken.addMinter(address(revenue)) |
 | 9 | 部署IncentiveGauge | 传入所有真实依赖 |
-| 10 | sCUR 接线 | sCURToken.setIncentiveGauge(gauge)
-sCURToken.setCurStaking(staking) (自动将 staking 设为 minter) |
+| 10 | sCUR 接线 | sCURToken.setIncentiveGauge(gauge) sCURToken.setCurStaking(staking) (自动将 staking 设为 minter) |
 | 11 | NFTChecker 接线 | nftChecker.setVeLock(veLock) |
-| 12 | CURStaking 接线 | staking.setGauge(gauge)
-staking.setVeLock(veLock)
-staking.setRevenueRebatePool(revenue) |
-| 13 | veCURLock 接线 | veLock.setIncentiveGauge(gauge)
-veLock.setCurStaking(staking) (极其重要，防止紧急提现死锁) |
+| 12 | CURStaking 接线 | staking.setGauge(gauge) staking.setVeLock(veLock) staking.setRevenueRebatePool(revenue) |
+| 13 | veCURLock 接线 | veLock.setIncentiveGauge(gauge) veLock.setCurStaking(staking) |
 | 14 | RevenuePool 接线 | revenue.setGauge(gauge) |
 | 15	| 部署 Airdrop | 传入 CURToken |
 | 16	| 部署 VestingWallet | 团队线性释放钱包 |
