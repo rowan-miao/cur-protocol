@@ -29,7 +29,7 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     ICURStaking public immutable curStaking;
     IIncentiveGauge public gauge;
 
-    uint256 public constant MIN_THRESHOLD = 100 * 1e18; // 100 CUR
+    uint256 public constant MIN_THRESHOLD = 100 * 1e18;
     uint256 public constant MAX_THRESHOLD = 1_000_000 * 1e18;
 
     uint256 public totalRevenue;
@@ -75,8 +75,8 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     error InvalidThreshold();
     /// @notice Thrown when an address parameter is invalid
     error InvalidAddress();
-    /// @notice Thrown when the new address is identical to the existing one
-    error SameAddress();
+    /// @notice Thrown when attempting to overwrite an already initialized address
+    error AlreadySet();
 
     // ============================================
     // Modifiers
@@ -221,14 +221,13 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
      * @param _gauge New IncentiveGauge address
      */
     function setGauge(address _gauge) external onlyOwner {
+        if (address(gauge) != address(0)) revert AlreadySet();
         if (_gauge == address(0)) revert ZeroAddress();
         if (_gauge == address(this)) revert InvalidAddress();
-        if (_gauge == address(gauge)) revert SameAddress();
 
-        address oldGauge = address(gauge);
         gauge = IIncentiveGauge(_gauge);
 
-        emit GaugeUpdated(oldGauge, _gauge);
+        emit GaugeUpdated(address(0), _gauge);
     }
 
     // ============================================

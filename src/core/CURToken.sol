@@ -8,7 +8,7 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 /**
  * @title CURToken
  * @notice Governance and reward token for the CUR Staking Protocol
- * @dev Implements ERC20 with burnable, pausable, and ownable extensions
+ * @dev Implements ERC20 with pausable and ownable extensions
  * @dev Total supply is fixed at 100,000,000 CUR with 18 decimals
  */
 contract CURToken is ERC20, Pausable, Ownable {
@@ -38,12 +38,9 @@ contract CURToken is ERC20, Pausable, Ownable {
     // ============================================
 
     /**
-     * @notice Pauses all token transfers
+     * @notice Pauses token minting and burning
      * @dev Only callable by the contract owner
-     * @dev When paused:
-     *      - All token movements are blocked (transfer, mint, burn)
-     *      - This includes gauge reward distribution and airdrop claims
-     *      - Use with caution: pausing will halt the entire protocol
+     * @dev  When paused: Minting and burning are blocked, but transfers remain active for emergency withdrawals.
      */
     function pause() public onlyOwner {
         _pause();
@@ -56,5 +53,24 @@ contract CURToken is ERC20, Pausable, Ownable {
      */
     function unpause() public onlyOwner {
         _unpause();
+    }
+
+    /**
+     * @notice Hook executed before token transfers, minting, or burning
+     * @dev Overrides ERC20's `_update` to implement fine-grained pause logic.
+     *      When paused:
+     *      - Minting (from == address(0)) is BLOCKED.
+     *      - Burning (to == address(0)) is BLOCKED.
+     *      - Transfers (from != 0 && to != 0) are ALLOWED to enable emergency withdrawals.
+     * @param from Source address (address(0) for minting)
+     * @param to Destination address (address(0) for burning)
+     * @param value Amount of tokens being transferred, minted, or burned
+     */
+    function _update(address from, address to, uint256 value) internal override {
+        if (paused()) {
+            if (from == address(0)) revert EnforcedPause();
+            if (to == address(0)) revert EnforcedPause();
+        }
+        super._update(from, to, value);
     }
 }

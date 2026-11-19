@@ -98,8 +98,8 @@ contract NFTChecker is Pausable, Ownable {
     error Unauthorized();
     /// @notice Thrown when an address parameter is invalid
     error InvalidAddress();
-    /// @notice Thrown when attempting to set an address to its current value
-    error SameAddress();
+    /// @notice Thrown when attempting to overwrite an already initialized address
+    error AlreadySet();
 
     // ============================================
     // modifier
@@ -203,7 +203,7 @@ contract NFTChecker is Pausable, Ownable {
         //更新UserBinding
         nftBound[nftContract][tokenId] = true;
         userBindings[msg.sender] =
-            UserBinding({nftContract: nftContract, tokenId: tokenId, bindTime: block.timestamp, isBound: true});
+            UserBinding({ nftContract: nftContract, tokenId: tokenId, bindTime: block.timestamp, isBound: true });
 
         //发送事件
         emit NFTBound(msg.sender, nftContract, tokenId, contractTiers[nftContract]);
@@ -307,14 +307,13 @@ contract NFTChecker is Pausable, Ownable {
      * @param _veLock New veCURLock contract address
      */
     function setVeLock(address _veLock) external onlyOwner {
-        if (_veLock == address(0)) revert ZeroAddress();
         if (_veLock == address(this)) revert InvalidAddress();
-        if (_veLock == address(veLock)) revert SameAddress();
+        if (_veLock == address(0)) revert ZeroAddress();
+        if (address(veLock) != address(0)) revert AlreadySet();
 
-        address oldVeLock = address(veLock);
         veLock = IveCURLock(_veLock);
 
-        emit VeLockUpdated(oldVeLock, _veLock);
+        emit VeLockUpdated(address(0), _veLock);
     }
 
     // ============================================

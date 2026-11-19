@@ -37,8 +37,6 @@ contract Airdrop is Ownable, Pausable {
 
     /// @notice Emitted when a user successfully claims their airdrop
     event Claimed(address indexed user, uint256 amount);
-    /// @notice Emitted when multiple users are added to whitelist
-    event AddWhitelist(address[] indexed users);
     /// @notice Emitted when a single user is added to whitelist
     event AddToWhitelist(address indexed user);
     /// @notice Emitted when a user is removed from whitelist
@@ -104,12 +102,8 @@ contract Airdrop is Ownable, Pausable {
     function addWhitelist(address[] calldata users) public onlyOwner {
         if (users.length == 0) revert EmptyArray();
         for (uint256 i = 0; i < users.length; i++) {
-            if (users[i] != address(0)) {
-                isWhitelisted[users[i]] = true;
-            }
+            addToWhitelist(users[i]);
         }
-
-        emit AddWhitelist(users);
     }
 
     /**

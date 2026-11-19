@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
+
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -104,8 +105,8 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
     /// @notice Thrown when an invalid address is provided
     error InvalidAddress();
 
-    /// @notice Thrown when the new address is identical to the current one
-    error SameAddress();
+    /// @notice Thrown when attempting to overwrite an already initialized address
+    error AlreadySet();
 
     /// @notice Thrown when veLock address has not been configured yet
     error VeLockNotConfigured();
@@ -115,9 +116,6 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
 
     /// @notice Thrown when the system is not in a paused (emergency) state
     error SystemNotPaused();
-
-    /// @notice Thrown when a required dependency address has not been configured
-    error DependencyNotConfigured();
 
     // ============================================
     // modifiers
@@ -300,9 +298,6 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
         if (!emergencyMode) revert SystemNotPaused();
 
         uint256 penalty = 0;
-        if (address(sCURToken) == address(0)) {
-            revert DependencyNotConfigured();
-        }
 
         if (address(veLock) != address(0)) {
             penalty = veLock.emergencyBreakLock(msg.sender);
@@ -322,14 +317,14 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
         if (penalty > 0) {
             if (penalty > totalSCUR) penalty = totalSCUR;
             actualSCURToRedeem = totalSCUR - penalty;
-            uint256 penaltyCUR = sCURToken.emergencyRedeem(msg.sender, penalty);
+            uint256 penaltyCUR = sCURToken.redeem(msg.sender, penalty);
             if (penaltyCUR > 0) {
                 curToken.safeTransfer(address(revenueRebatePool), penaltyCUR);
             }
         }
 
         if (actualSCURToRedeem > 0) {
-            uint256 CURAmount = sCURToken.emergencyRedeem(msg.sender, actualSCURToRedeem);
+            uint256 CURAmount = sCURToken.redeem(msg.sender, actualSCURToRedeem);
             if (CURAmount == 0) revert NoAssets();
             curToken.safeTransfer(msg.sender, CURAmount);
         }
@@ -391,14 +386,13 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      * @param _gauge New IncentiveGauge contract address
      */
     function setGauge(address _gauge) external onlyOwner {
+        if (address(gauge) != address(0)) revert AlreadySet();
         if (_gauge == address(0)) revert ZeroAddress();
         if (_gauge == address(this)) revert InvalidAddress();
-        if (_gauge == address(gauge)) revert SameAddress();
 
-        address oldGauge = address(gauge);
         gauge = IIncentiveGauge(_gauge);
 
-        emit GaugeUpdated(oldGauge, _gauge);
+        emit GaugeUpdated(address(0), _gauge);
     }
 
     /**
@@ -407,14 +401,13 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      * @param _veLock New veCURLock contract address
      */
     function setVeLock(address _veLock) external onlyOwner {
+        if (address(veLock) != address(0)) revert AlreadySet();
         if (_veLock == address(0)) revert ZeroAddress();
         if (_veLock == address(this)) revert InvalidAddress();
-        if (_veLock == address(veLock)) revert SameAddress();
 
-        address oldVeLock = address(veLock);
         veLock = IveCURLock(_veLock);
 
-        emit VeLockUpdated(oldVeLock, _veLock);
+        emit VeLockUpdated(address(0), _veLock);
     }
 
     /**
@@ -423,13 +416,12 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      * @param _revenueRebatePool New RevenueRebatePool contract address
      */
     function setRevenueRebatePool(address _revenueRebatePool) external onlyOwner {
+        if (address(revenueRebatePool) != address(0)) revert AlreadySet();
         if (_revenueRebatePool == address(0)) revert ZeroAddress();
         if (_revenueRebatePool == address(this)) revert InvalidAddress();
-        if (_revenueRebatePool == address(revenueRebatePool)) revert SameAddress();
 
-        address oldPool = address(revenueRebatePool);
         revenueRebatePool = IRevenueRebatePool(_revenueRebatePool);
 
-        emit RevenueRebatePoolUpdated(oldPool, _revenueRebatePool);
+        emit RevenueRebatePoolUpdated(address(0), _revenueRebatePool);
     }
 }

@@ -100,14 +100,11 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
     /// @notice Thrown when adding an address that is already a minter
     error AlreadyMinter();
 
-    /// @notice Thrown when trying to set CURStaking after it has been set
-    error StakingAlreadySet();
+    /// @notice Thrown when attempting to overwrite an already initialized address
+    error AlreadySet();
 
     /// @notice Thrown when an invalid address is provided
     error InvalidAddress();
-
-    /// @notice Thrown when the new address is identical to the current one
-    error SameAddress();
 
     // ============================================
     // Modifiers
@@ -261,7 +258,7 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
      * @param penalty Amount of sCUR to burn
      * @return curAmount Equivalent CUR amount represented by the burned sCUR
      */
-    function burnGaugePenalty(uint256 penalty) external onlyGauge whenNotPaused returns (uint256 curAmount) {
+    function burnGaugePenalty(uint256 penalty) external onlyGauge returns (uint256 curAmount) {
         if (penalty == 0) revert ZeroAmount();
 
         curAmount = (penalty * currentExchangeRate) / PRECISION;
@@ -300,17 +297,6 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
         return newRate;
     }
 
-    /**
-     * @notice Emergency redeem when contract is paused
-     * @dev Only callable by authorized minters (CURStaking for emergency withdrawal)
-     * @param from Address whose sCUR will be burned
-     * @param sCURAmount Amount of sCUR to redeem
-     * @return CURAmount Amount of CUR returned
-     */
-    function emergencyRedeem(address from, uint256 sCURAmount) public onlyMinter nonReentrant returns (uint256) {
-        return _redeem(from, sCURAmount);
-    }
-
     // ============================================
     // View Functions
     // ============================================
@@ -329,14 +315,13 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
      * @param _incentiveGauge New IncentiveGauge contract address
      */
     function setIncentiveGauge(address _incentiveGauge) external onlyOwner {
-        if (_incentiveGauge == address(0)) revert ZeroAddress();
         if (_incentiveGauge == address(this)) revert InvalidAddress();
-        if (_incentiveGauge == address(incentiveGauge)) revert SameAddress();
+        if (_incentiveGauge == address(0)) revert ZeroAddress();
+        if (address(incentiveGauge) != address(0)) revert AlreadySet();
 
-        address oldGauge = address(incentiveGauge);
         incentiveGauge = IIncentiveGauge(_incentiveGauge);
 
-        emit IncentiveGaugeUpdated(oldGauge, _incentiveGauge);
+        emit IncentiveGaugeUpdated(address(0), _incentiveGauge);
     }
 
     /**
@@ -345,9 +330,9 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
      * @param _curStaking Address of the CURStaking contract
      */
     function setCurStaking(address _curStaking) external onlyOwner {
-        if (_curStaking == address(0)) revert ZeroAddress();
         if (_curStaking == address(this)) revert InvalidAddress();
-        if (CUR_STAKING != address(0)) revert StakingAlreadySet();
+        if (_curStaking == address(0)) revert ZeroAddress();
+        if (CUR_STAKING != address(0)) revert AlreadySet();
 
         CUR_STAKING = _curStaking;
         minters[_curStaking] = true;

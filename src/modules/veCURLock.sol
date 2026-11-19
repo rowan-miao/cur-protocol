@@ -111,18 +111,12 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
     error NotExpired();
     /// @notice Thrown when lock duration exceeds NFT permission
     error DurationExceedsPermission();
-    /// @notice Thrown when user does not own the NFT
-    error NotNFTOwner();
-    /// @notice Thrown when user has no bound NFT
-    error NotBound();
-    /// @notice Thrown when NFT is already bound by another user
-    error AlreadyBound();
     /// @notice Thrown when the caller is not authorized to execute the function
     error Unauthorized();
     /// @notice Thrown when an address parameter is invalid
     error InvalidAddress();
-    /// @notice Thrown when the new address is identical to the existing one
-    error SameAddress();
+    /// @notice Thrown when attempting to overwrite an already initialized address
+    error AlreadySet();
 
     // ============================================
     // Modifiers
@@ -312,7 +306,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         uint256 remaining = lockInfo.endTime - block.timestamp;
         uint256 totalTime = lockInfo.endTime - lockInfo.startTime;
 
-        penalty = (lockInfo.amount * PENALTY_RATE * remaining) / totalTime / 10000;
+        penalty = (lockInfo.amount * PENALTY_RATE * remaining) / totalTime / 10_000;
 
         return penalty;
     }
@@ -336,6 +330,10 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         lockInfo.isLocked = false;
         totalLocked -= amount;
 
+        if (nftChecker.isUserBound(user)) {
+            nftChecker.unbindNFTFor(user);
+        }
+
         emit EmergencyUnlocked(user, amount);
         return penalty;
     }
@@ -350,7 +348,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
     function getRemainingTime(address user) public view returns (uint256) {
         LockInfo memory lockInfo = locks[user];
-        //检查用户是否lock
+
         if (!lockInfo.isLocked) return 0;
         if (block.timestamp > lockInfo.endTime) return 0;
 
@@ -376,7 +374,12 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
     function isLocked(address user) public view returns (bool) {
         LockInfo memory lockInfo = locks[user];
-        return lockInfo.isLocked && (block.timestamp < lockInfo.endTime);
+        return lockInfo.isLocked;
+    }
+
+    function getLockEndTime(address user) public view returns (uint256) {
+        LockInfo memory lockInfo = locks[user];
+        return lockInfo.endTime;
     }
 
     // ============================================
@@ -388,14 +391,13 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      * @param _incentiveGauge New IncentiveGauge address
      */
     function setIncentiveGauge(address _incentiveGauge) external onlyOwner {
-        if (_incentiveGauge == address(0)) revert ZeroAddress();
         if (_incentiveGauge == address(this)) revert InvalidAddress();
-        if (_incentiveGauge == address(incentiveGauge)) revert SameAddress();
+        if (_incentiveGauge == address(0)) revert ZeroAddress();
+        if (address(incentiveGauge) != address(0)) revert AlreadySet();
 
-        address oldGauge = address(incentiveGauge);
         incentiveGauge = IIncentiveGauge(_incentiveGauge);
 
-        emit IncentiveGaugeUpdated(oldGauge, _incentiveGauge);
+        emit IncentiveGaugeUpdated(address(0), _incentiveGauge);
     }
 
     /**
@@ -403,14 +405,13 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      * @param _curStaking New CURStaking address
      */
     function setCurStaking(address _curStaking) external onlyOwner {
-        if (_curStaking == address(0)) revert ZeroAddress();
         if (_curStaking == address(this)) revert InvalidAddress();
-        if (_curStaking == address(curStaking)) revert SameAddress();
+        if (_curStaking == address(0)) revert ZeroAddress();
+        if (address(curStaking) != address(0)) revert AlreadySet();
 
-        address oldStaking = address(curStaking);
         curStaking = ICURStaking(_curStaking);
 
-        emit CurStakingUpdated(oldStaking, _curStaking);
+        emit CurStakingUpdated(address(0), _curStaking);
     }
 
     // ============================================
