@@ -9,19 +9,27 @@ import "../interfaces/IveCURLock.sol";
 /**
  * @title NFTChecker
  * @author CUR Protocol Team
- * @notice NFT permission validator for lock duration tiers
- * @dev Manages NFT whitelist and validates user NFT holdings for lock permissions
+ * @notice NFT permission validator for lock duration tiers.
+ * @dev Manages NFT whitelist and validates user NFT holdings for lock permissions.
  *
  * Key Features:
- * - Whitelist management for NFT contracts (owner only)
- * - NFT binding/unbinding with anti-abuse mechanism:
- *   - One NFT per account (user can only bind one NFT)
- *   - One account per NFT (NFT can only be bound by one account)
+ * - Whitelist management for NFT contracts (owner only).
+ * - Dynamic NFT binding with anti-abuse mechanism:
+ *   - One active NFT per account (user can only bind one NFT at a time).
+ *   - One active binding per NFT (an NFT can only have one active binding at a time).
+ *   - Transfer-Aware & Takeover: If a user transfers the bound NFT to another address,
+ *     the original user immediately loses their tier privileges. The new holder can
+ *     seamlessly take over the binding via `bindNFT`.
+ * - Dynamic ownership validation:
+ *   - The protocol actively verifies the current `ownerOf` the NFT during tier checks
+ *     to prevent privilege abuse after off-market transfers.
  * - Permission tier validation:
- *   - TIER_NONE (0): No NFT, max lock 180 days
- *   - TIER_MID (1): Mid-tier NFT, max lock 365 days
- *   - TIER_HIGH (2): High-tier NFT, max lock 730 days
- * - Lock-aware unbinding: cannot unbind while locked in veCURLock
+ *   - TIER_NONE (0): No NFT, max lock 180 days.
+ *   - TIER_MID (1): Mid-tier NFT, max lock 365 days.
+ *   - TIER_HIGH (2): High-tier NFT, max lock 730 days.
+ * - Lock-aware unbinding: Cannot unbind while locked in veCURLock.
+ * - Snapshot protection: Tier downgrade upon transfer only affects *future* lock actions. 
+ *   Existing locked positions retain their historical weight snapshots until expiry.
  */
 contract NFTChecker is Pausable, Ownable {
     IveCURLock public veLock;
@@ -54,6 +62,7 @@ contract NFTChecker is Pausable, Ownable {
 
     mapping(address => UserBinding) public userBindings;
     mapping(address => mapping(uint256 => bool)) public nftBound;
+    mapping(address => mapping(uint256 => address)) private _nftBoundUser;
     mapping(address => uint8) public contractTiers;
 
     address[] public whitelistedContractsList;
@@ -190,23 +199,53 @@ contract NFTChecker is Pausable, Ownable {
      * @param tokenId NFT token ID to bind
      */
     function bindNFT(address nftContract, uint256 tokenId) public whenNotPaused {
-        //检查用户是否在白名单中
         if (contractTiers[nftContract] == TIER_NONE) revert NotWhitelisted();
-        ///检查用户是否已绑定
-        if (userBindings[msg.sender].isBound) revert UserAlreadyBound();
-        //NFT是否绑定
-        if (nftBound[nftContract][tokenId]) revert NFTAlreadyBound();
-        ///检查是否持有NFT
-        address owner = IERC721(nftContract).ownerOf(tokenId);
-        if (msg.sender != owner) revert NotOwner();
+        if (!verifyOwnership(msg.sender, nftContract, tokenId)) revert NotOwner();
 
-        //更新UserBinding
+        UserBinding memory currentBinding = userBindings[msg.sender];
+        if(currentBinding.isBound){
+            bool isValid = _nftBoundUser[currentBinding.nftContract][currentBinding.tokenId] == msg.sender
+            && verifyOwnership(msg.sender, currentBinding.nftContract, currentBinding.tokenId);
+        
+            if (isValid) revert UserAlreadyBound();
+            if (address(veLock) != address(0) && veLock.isLocked(msg.sender)) revert PositionLocked();
+
+            _clearBindingRecord(msg.sender);
+        }
+
+        _nftBoundUser[nftContract][tokenId] = msg.sender;
         nftBound[nftContract][tokenId] = true;
+
         userBindings[msg.sender] =
             UserBinding({ nftContract: nftContract, tokenId: tokenId, bindTime: block.timestamp, isBound: true });
 
-        //发送事件
         emit NFTBound(msg.sender, nftContract, tokenId, contractTiers[nftContract]);
+    }
+
+    /**
+     * @notice Clears a user's binding record and safely updates global state.
+     * @dev This function implements a safety check before clearing the global pointer:
+     *      Only delete `_nftBoundUser` if the global registry still points to this user.
+     *      If the NFT has been transferred and taken over by a new owner (e.g., a buyer),
+     *      the global pointer already points to the new owner. In that case, we only
+     *      delete the old user's local binding record to prevent corrupting the new owner's state.
+     * @param user The address whose binding record is being cleared.
+     */
+    function _clearBindingRecord(address user) internal{
+        UserBinding memory binding = userBindings[user];
+
+        if(!binding.isBound) return;
+
+        address nftContract = binding.nftContract;
+        uint256 tokenId = binding.tokenId;
+
+        if(_nftBoundUser[nftContract][tokenId] == user){
+            delete _nftBoundUser[nftContract][tokenId];
+            nftBound[nftContract][tokenId] = false;
+        }
+
+        delete userBindings[user];
+        emit NFTUnbound(user, nftContract, tokenId, contractTiers[nftContract]);
     }
 
     /**
@@ -224,17 +263,9 @@ contract NFTChecker is Pausable, Ownable {
     function _unbind(address user) internal {
         if (address(veLock) != address(0) && veLock.isLocked(user)) revert PositionLocked();
         UserBinding memory binding = userBindings[user];
-        //检查用户是否绑定Nft
         if (!binding.isBound) revert NotBound();
 
-        address nftContract = binding.nftContract;
-        uint256 tokenId = binding.tokenId;
-        //删除nftBound
-        nftBound[nftContract][tokenId] = false;
-        //删除用户绑定信息
-        delete userBindings[user];
-        //发送事件
-        emit NFTUnbound(user, nftContract, tokenId, contractTiers[nftContract]);
+        _clearBindingRecord(user);
     }
 
     /**
@@ -242,7 +273,11 @@ contract NFTChecker is Pausable, Ownable {
      * @param user Address of the user to unbind NFT for
      */
     function unbindNFTFor(address user) external onlyVeLock {
-        _unbind(user);
+        if (address(veLock) != address(0) && veLock.isLocked(user)) revert PositionLocked();
+        UserBinding memory binding = userBindings[user];
+        if (!binding.isBound) return;
+
+        _clearBindingRecord(user);
     }
 
     // ============================================
@@ -250,7 +285,7 @@ contract NFTChecker is Pausable, Ownable {
     // ============================================
 
     /**
-     * @notice Verifies if a user owns a specific NFT
+     * @notice Verifies if a user is the actual current owner of a specific NFT.
      * @dev Returns false if NFT contract is not whitelisted
      * @param user User address to check
      * @param nftContract NFT contract address
@@ -260,8 +295,12 @@ contract NFTChecker is Pausable, Ownable {
     function verifyOwnership(address user, address nftContract, uint256 tokenId) public view returns (bool) {
         if (contractTiers[nftContract] == TIER_NONE) return false;
 
-        address owner = IERC721(nftContract).ownerOf(tokenId);
-        return owner == user;
+        try IERC721(nftContract).ownerOf(tokenId) returns (address owner){
+            return owner == user;
+        }catch {
+            return false;
+        }
+        
     }
 
     /**
@@ -289,6 +328,8 @@ contract NFTChecker is Pausable, Ownable {
     function getUserTier(address user) public view returns (uint8) {
         UserBinding memory binding = userBindings[user];
         if (!binding.isBound) return TIER_NONE;
+        if (_nftBoundUser[binding.nftContract][binding.tokenId] != user) return TIER_NONE;
+        if (!verifyOwnership(user, binding.nftContract, binding.tokenId)) return TIER_NONE;
         return contractTiers[binding.nftContract];
     }
 
@@ -298,7 +339,7 @@ contract NFTChecker is Pausable, Ownable {
      * @return True if user has a bound NFT, false otherwise
      */
     function isUserBound(address user) public view returns (bool) {
-        return userBindings[user].isBound;
+        return getUserTier(user) != TIER_NONE;
     }
 
     /**

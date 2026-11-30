@@ -187,10 +187,6 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      * @return maxLockDuration Maximum lock duration in seconds
      */
     function getMaxLockDuration(address user) public view returns (uint256 maxLockDuration) {
-        if (!nftChecker.isUserBound(user)) {
-            return DURATION_180;
-        }
-
         uint8 tier = nftChecker.getUserTier(user);
 
         if (tier == nftChecker.TIER_MID()) {
@@ -215,18 +211,15 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
 
     function lock(uint256 duration) public nonReentrant whenNotPaused {
-        //检查duration否在
         if (!isValidDuration(duration)) revert InvalidDuration();
-        //查看权限
         if (duration > getMaxLockDuration(msg.sender)) revert DurationExceedsPermission();
-        //查看用户是否锁仓
         if (locks[msg.sender].isLocked) revert AlreadyLocked();
-        //获得用户在矿池中质押的scur数量
+  
         uint256 depositedGauge = incentiveGauge.getUserAmount(msg.sender);
         if (depositedGauge == 0) revert ZeroSCUR();
-        //获得bonus系数
+
         uint256 bonus = getBonusByDuration(duration);
-        //更新锁仓变量
+
         locks[msg.sender] = LockInfo({
             amount: depositedGauge,
             startTime: block.timestamp,
@@ -238,9 +231,8 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
 
         totalLocked += depositedGauge;
 
-        //通知incentiveGauge更改权重
         incentiveGauge.executeLock(msg.sender);
-        //发送事件
+
         emit Locked(msg.sender, duration, bonus, block.timestamp + duration);
     }
 
@@ -250,18 +242,16 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
     function unlock() public nonReentrant {
         LockInfo storage lockInfo = locks[msg.sender];
-        //检查用户是否锁仓
+
         if (!lockInfo.isLocked) revert NotLocked();
-        //检查锁仓是否到期
         if (block.timestamp < lockInfo.endTime) revert NotExpired();
         uint256 amount = lockInfo.amount;
-        //更新合约状态
+ 
         lockInfo.isLocked = false;
         totalLocked -= amount;
 
-        //通知incentiveGauge更改权重
         incentiveGauge.executeUnlock(msg.sender);
-        //发送事件
+
         emit Unlocked(msg.sender, amount);
     }
 
@@ -270,26 +260,20 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      * @dev Calculates penalty and notifies IncentiveGauge
      */
     function earlyUnlock() public nonReentrant {
-        //获得用户锁仓信息
         LockInfo storage lockInfo = locks[msg.sender];
-        ///查看用户是否锁仓
-        if (!lockInfo.isLocked) revert NotLocked();
-        //检查锁仓是否到期
-        if (block.timestamp >= lockInfo.endTime) revert AlreadyExpired();
-        //计算罚金
-        uint256 penaltyAmount = calculatePenalty(msg.sender);
-        //更新锁仓变量
-        lockInfo.isLocked = false;
-        //更新totalLocked
-        totalLocked -= lockInfo.amount;
-        // 解除 NFT 绑定
-        if (nftChecker.isUserBound(msg.sender)) {
-            nftChecker.unbindNFTFor(msg.sender);
-        }
 
-        //通知incentiveGauge更改权重
+        if (!lockInfo.isLocked) revert NotLocked();
+        if (block.timestamp >= lockInfo.endTime) revert AlreadyExpired();
+
+        uint256 penaltyAmount = calculatePenalty(msg.sender);
+   
+        lockInfo.isLocked = false;
+        totalLocked -= lockInfo.amount;
+    
+        nftChecker.unbindNFTFor(msg.sender);
+
         incentiveGauge.executeEarlyUnlock(msg.sender, penaltyAmount);
-        //发送事件
+
         emit EarlyUnlocked(msg.sender, lockInfo.amount, penaltyAmount);
     }
 
@@ -330,9 +314,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         lockInfo.isLocked = false;
         totalLocked -= amount;
 
-        if (nftChecker.isUserBound(user)) {
-            nftChecker.unbindNFTFor(user);
-        }
+        nftChecker.unbindNFTFor(user);
 
         emit EmergencyUnlocked(user, amount);
         return penalty;
