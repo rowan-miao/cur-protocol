@@ -32,7 +32,6 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     uint256 public constant MIN_THRESHOLD = 100 * 1e18;
     uint256 public constant MAX_THRESHOLD = 1_000_000 * 1e18;
 
-    uint256 public totalRevenue;
     uint256 public totalUnallocatedEmission;
     uint256 public threshold = 1000 * 1e18;
 
@@ -61,8 +60,6 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     error ZeroAddress();
     /// @notice Thrown when zero amount is provided
     error ZeroAmount();
-    /// @notice Thrown when injection amount exceeds total revenue
-    error ExceedsRevenue();
     /// @notice Thrown when contract has insufficient CUR balance
     error InsufficientBalance();
     /// @notice Thrown when total revenue is below threshold for injectAll
@@ -110,7 +107,6 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
         sCURToken = IsCUR(_sCURToken);
         curStaking = ICURStaking(_curStaking);
 
-        totalRevenue = 0;
         totalUnallocatedEmission = 0;
     }
 
@@ -126,7 +122,6 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     function depositRevenue(uint256 amount) public nonReentrant whenNotPaused {
         if (amount == 0) revert ZeroAmount();
         curToken.safeTransferFrom(msg.sender, address(this), amount);
-        totalRevenue += amount;
         emit RevenueDeposited(msg.sender, amount);
     }
 
@@ -147,8 +142,10 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     // ============================================
 
     /**
-     * @notice Injects specified amount of CUR into sCUR pool
-     * @dev Only callable by contract owner
+     * @notice Injects CUR into CURStaking to increase the sCUR exchange rate.
+     * @dev The limit is based on the actual token balance (balanceOf) rather than 
+     *      a recorded accounting variable, ensuring that funds from penalties, 
+     *      confiscated rewards, and idle emissions can always be injected.
      * @param amount Amount of CUR to inject
      */
     function injectToSCUR(uint256 amount) public onlyOwner nonReentrant whenNotPaused {
@@ -161,37 +158,27 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
      * @param amount Amount of CUR to inject
      */
     function _injectToSCUR(uint256 amount) internal {
-        //检查amount是否大于0
         if (amount == 0) revert ZeroAmount();
-        //检查totalRevenue是否有足够
-        if (amount > totalRevenue) revert ExceedsRevenue();
         if (address(curStaking) == address(0)) revert ZeroAddress();
-
         if (sCURToken.totalSupply() == 0) revert NoSCURSupply();
 
-        //检查cur是否充足
         uint256 balance = curToken.balanceOf(address(this));
         if (amount > balance) revert InsufficientBalance();
 
-        //更新taotalRevenue
-        totalRevenue -= amount;
-
         sCURToken.updateExchangeRate(amount);
-
         curToken.safeTransfer(address(curStaking), amount);
 
-        //发送注入事件
         emit RevenueInjected(amount);
     }
 
     /**
      * @notice Injects all accumulated revenue into sCUR pool
-     * @dev Only callable by contract owner, requires totalRevenue >= threshold
+     * @dev Only callable by contract owner
      */
     function injectAll() public onlyOwner nonReentrant whenNotPaused {
-        if (totalRevenue < threshold) revert BelowThreshold();
-
-        uint256 amount = totalRevenue;
+        uint256 amount = curToken.balanceOf(address(this));
+        if (amount < threshold) revert BelowThreshold();
+        
         _injectToSCUR(amount);
 
         emit RevenueInjectedAll(amount);

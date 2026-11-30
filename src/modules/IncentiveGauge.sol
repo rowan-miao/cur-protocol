@@ -231,6 +231,9 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
     /// @notice Thrown when a user attempts to deposit while their veLock position is active
     error DepositWhileLocked();
 
+    /// @notice Thrown when a user attempts to withdraw while their veLock position is active
+    error WithdrawWhileLocked();
+
     /// @notice Thrown when operating on a position that has already been closed
     error PositionClosed();
 
@@ -248,6 +251,9 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
 
     /// @notice Thrown when executeEarlyUnlock is called after the boost has already ended.
     error BoostAlreadyEnded();
+    
+    /// @notice Emitted when a position's `lockVersion` is incremented, invalidating any previously queued `LockExpiry` events for that position.
+    event ExpiryEventInvalidated(address indexed user, uint256 newVersion);
 
     // ============================================
     // modifiers
@@ -360,6 +366,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
      */
     function withdraw(address user, uint256 amount) public onlyCurStake nonReentrant {
         if (amount == 0) revert ZeroAmount();
+        if (veLock.isLocked(user)) revert WithdrawWhileLocked();
 
         _checkpointGlobal(MAX_EXPIRIES_PER_CALL);
 
@@ -446,6 +453,9 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
         totalWeight = totalWeight - oldWeight + newWeight;
 
         positionInfo.lockVersion++;
+
+        emit ExpiryEventInvalidated(user, positionInfo.lockVersion);
+
         _heapPush(
             ExpiryEvent({
                 endTime: endTime,
@@ -504,6 +514,8 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
         uint256 newWeight = positionInfo.accountedAmount - penalty;
 
         positionInfo.lockVersion++;
+
+        emit ExpiryEventInvalidated(user, positionInfo.lockVersion);
 
         if (curAmount > 0) {
             curStake.executePenalty(user, curAmount);

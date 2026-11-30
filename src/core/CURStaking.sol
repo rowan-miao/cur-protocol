@@ -269,7 +269,7 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      * @param user User address (for event tracking)
      * @param curAmount Amount of CUR to transfer as penalty (calculated by burnGaugePenalty)
      */
-    function executePenalty(address user, uint256 curAmount) external onlyGauge nonReentrant whenNotPaused {
+    function executePenalty(address user, uint256 curAmount) external onlyGauge nonReentrant {
         if (curAmount == 0) revert ZeroAmount();
         curToken.safeTransfer(address(revenueRebatePool), curAmount);
 
