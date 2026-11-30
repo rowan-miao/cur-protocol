@@ -292,7 +292,6 @@ contract RevenueRebatePoolTest is Test {
         revenue.injectToSCUR(0);
     }
 
-
     function test_InjectToSCUR_NoSCURSupply() public {
         uint256 amount = 1000 * 1e18;
 

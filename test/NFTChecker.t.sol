@@ -5,8 +5,8 @@ import "forge-std/Test.sol";
 import "../src/modules/NFTChecker.sol";
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 
-contract MockERC721 is ERC721{
-    constructor(string memory _name, string memory _symbol) ERC721(_name, _symbol) {}
+contract MockERC721 is ERC721 {
+    constructor(string memory _name, string memory _symbol) ERC721(_name, _symbol) { }
 
     function mint(address to, uint256 tokenId) external {
         _safeMint(to, tokenId);
@@ -228,7 +228,7 @@ contract NFTCheckerTest is Test {
         vm.expectRevert(NFTChecker.UserAlreadyBound.selector);
         nftChecker.bindNFT(address(midNFT), 1);
     }
-    
+
     function test_bindNFT_PositionLocked() public {
         vm.prank(alice);
         nftChecker.bindNFT(address(midNFT), 1);
@@ -237,7 +237,7 @@ contract NFTCheckerTest is Test {
 
         vm.prank(alice);
         midNFT.transferFrom(alice, bob, 1);
-    
+
         vm.prank(alice);
         vm.expectRevert(NFTChecker.PositionLocked.selector);
         nftChecker.bindNFT(address(highNFT), 100);
@@ -527,12 +527,12 @@ contract NFTCheckerTest is Test {
 
         assertEq(nftChecker.getUserTier(alice), 2);
 
-        (address nft, uint256 tokenId, , bool isBound) = nftChecker.userBindings(bob);
+        (address nft, uint256 tokenId,, bool isBound) = nftChecker.userBindings(bob);
         assertTrue(isBound);
         assertEq(nft, address(highNFT));
 
-        vm.prank(address(mockVeLock)); 
-        nftChecker.unbindNFTFor(bob); 
+        vm.prank(address(mockVeLock));
+        nftChecker.unbindNFTFor(bob);
         assertEq(nftChecker.getUserTier(alice), 2);
     }
 
@@ -592,7 +592,6 @@ contract NFTCheckerTest is Test {
         nftChecker.bindNFT(address(midNFT), 1);
         assertEq(nftChecker.getUserTier(bob), TIER_MID);
     }
-
 
     // ============================================
     // Fuzz Tests

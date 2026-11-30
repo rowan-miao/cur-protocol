@@ -110,7 +110,7 @@ contract DeployScript is Script {
 
         revenue.setGauge(address(gauge));
         console.log("RevenueRebatePool dependencies set");
-       
+
         // =========================================================
         // Deploy Ecosystem NFT Collections & Whitelist them
         // =========================================================

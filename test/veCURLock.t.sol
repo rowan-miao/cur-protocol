@@ -370,7 +370,7 @@ contract veCURLockTest is Test {
     function test_Unlock_AfterExpiry_Success() public {
         uint256 gaugeBalance = 1000 * 1e18;
 
-        nftChecker.setUserBinding(alice, 1); 
+        nftChecker.setUserBinding(alice, 1);
         assertTrue(nftChecker.isUserBound(alice));
 
         incentiveGauge.setUserAmount(alice, gaugeBalance);
@@ -386,7 +386,7 @@ contract veCURLockTest is Test {
         (,,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
         assertEq(veLock.totalLocked(), 0);
-        
+
         assertTrue(nftChecker.isUserBound(alice));
     }
 

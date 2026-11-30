@@ -28,7 +28,6 @@ contract CURTokenTest is Test {
         vm.label(alice, "Alice");
         vm.label(bob, "Bob");
         vm.label(charlie, "Charlie");
-    
     }
 
     // ============================================
@@ -41,7 +40,6 @@ contract CURTokenTest is Test {
         assertEq(token.decimals(), 18);
         assertEq(token.totalSupply(), TOTAL_SUPPLY);
         assertEq(token.balanceOf(owner), TOTAL_SUPPLY);
- 
     }
 
     // ============================================
@@ -177,7 +175,6 @@ contract CURTokenTest is Test {
         token.transferFrom(alice, address(0), amount);
     }
 
-   
     // ============================================
     // Edge Cases Tests
     // ============================================

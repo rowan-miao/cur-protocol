@@ -8,7 +8,7 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
 contract EcosystemNFTTest is Test {
     EcosystemNFT public nft;
-    
+
     address public owner = makeAddr("owner");
     address public alice = makeAddr("alice");
     address public bob = makeAddr("bob");
@@ -44,10 +44,10 @@ contract EcosystemNFTTest is Test {
     // ============================================
     function test_Mint_Success_StartsFromOne() public {
         vm.prank(owner);
-        
+
         vm.expectEmit(true, true, true, true);
         emit Transfer(address(0), alice, 1);
-        
+
         nft.mint(alice);
 
         assertEq(nft.ownerOf(1), alice);
@@ -64,7 +64,7 @@ contract EcosystemNFTTest is Test {
         assertEq(nft.ownerOf(1), alice);
         assertEq(nft.ownerOf(2), bob);
         assertEq(nft.ownerOf(3), alice);
-        
+
         assertEq(nft.balanceOf(alice), 2);
         assertEq(nft.balanceOf(bob), 1);
     }
@@ -88,7 +88,7 @@ contract EcosystemNFTTest is Test {
 
         vm.prank(timelockMock);
         nft.mint(bob);
-        
+
         assertEq(nft.ownerOf(1), bob);
     }
 

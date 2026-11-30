@@ -251,7 +251,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
 
     /// @notice Thrown when executeEarlyUnlock is called after the boost has already ended.
     error BoostAlreadyEnded();
-    
+
     /// @notice Emitted when a position's `lockVersion` is incremented, invalidating any previously queued `LockExpiry` events for that position.
     event ExpiryEventInvalidated(address indexed user, uint256 newVersion);
 

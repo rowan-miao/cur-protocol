@@ -28,7 +28,7 @@ import "../interfaces/IveCURLock.sol";
  *   - TIER_MID (1): Mid-tier NFT, max lock 365 days.
  *   - TIER_HIGH (2): High-tier NFT, max lock 730 days.
  * - Lock-aware unbinding: Cannot unbind while locked in veCURLock.
- * - Snapshot protection: Tier downgrade upon transfer only affects *future* lock actions. 
+ * - Snapshot protection: Tier downgrade upon transfer only affects *future* lock actions.
  *   Existing locked positions retain their historical weight snapshots until expiry.
  */
 contract NFTChecker is Pausable, Ownable {
@@ -203,10 +203,10 @@ contract NFTChecker is Pausable, Ownable {
         if (!verifyOwnership(msg.sender, nftContract, tokenId)) revert NotOwner();
 
         UserBinding memory currentBinding = userBindings[msg.sender];
-        if(currentBinding.isBound){
+        if (currentBinding.isBound) {
             bool isValid = _nftBoundUser[currentBinding.nftContract][currentBinding.tokenId] == msg.sender
-            && verifyOwnership(msg.sender, currentBinding.nftContract, currentBinding.tokenId);
-        
+                && verifyOwnership(msg.sender, currentBinding.nftContract, currentBinding.tokenId);
+
             if (isValid) revert UserAlreadyBound();
             if (address(veLock) != address(0) && veLock.isLocked(msg.sender)) revert PositionLocked();
 
@@ -231,15 +231,15 @@ contract NFTChecker is Pausable, Ownable {
      *      delete the old user's local binding record to prevent corrupting the new owner's state.
      * @param user The address whose binding record is being cleared.
      */
-    function _clearBindingRecord(address user) internal{
+    function _clearBindingRecord(address user) internal {
         UserBinding memory binding = userBindings[user];
 
-        if(!binding.isBound) return;
+        if (!binding.isBound) return;
 
         address nftContract = binding.nftContract;
         uint256 tokenId = binding.tokenId;
 
-        if(_nftBoundUser[nftContract][tokenId] == user){
+        if (_nftBoundUser[nftContract][tokenId] == user) {
             delete _nftBoundUser[nftContract][tokenId];
             nftBound[nftContract][tokenId] = false;
         }
@@ -295,12 +295,11 @@ contract NFTChecker is Pausable, Ownable {
     function verifyOwnership(address user, address nftContract, uint256 tokenId) public view returns (bool) {
         if (contractTiers[nftContract] == TIER_NONE) return false;
 
-        try IERC721(nftContract).ownerOf(tokenId) returns (address owner){
+        try IERC721(nftContract).ownerOf(tokenId) returns (address owner) {
             return owner == user;
-        }catch {
+        } catch {
             return false;
         }
-        
     }
 
     /**

@@ -214,7 +214,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         if (!isValidDuration(duration)) revert InvalidDuration();
         if (duration > getMaxLockDuration(msg.sender)) revert DurationExceedsPermission();
         if (locks[msg.sender].isLocked) revert AlreadyLocked();
-  
+
         uint256 depositedGauge = incentiveGauge.getUserAmount(msg.sender);
         if (depositedGauge == 0) revert ZeroSCUR();
 
@@ -246,7 +246,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         if (!lockInfo.isLocked) revert NotLocked();
         if (block.timestamp < lockInfo.endTime) revert NotExpired();
         uint256 amount = lockInfo.amount;
- 
+
         lockInfo.isLocked = false;
         totalLocked -= amount;
 
@@ -266,10 +266,10 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         if (block.timestamp >= lockInfo.endTime) revert AlreadyExpired();
 
         uint256 penaltyAmount = calculatePenalty(msg.sender);
-   
+
         lockInfo.isLocked = false;
         totalLocked -= lockInfo.amount;
-    
+
         nftChecker.unbindNFTFor(msg.sender);
 
         incentiveGauge.executeEarlyUnlock(msg.sender, penaltyAmount);

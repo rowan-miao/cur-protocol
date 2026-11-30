@@ -10,7 +10,7 @@ interface IRevenueRebatePool {
     function getContractBalance() external view returns (uint256);
     function recordUnallocatedEmission(uint256 amount) external;
     function injectToSCUR(uint256 amount) external;
-    function injectAll() external;   
+    function injectAll() external;
 
     event RevenueDeposited(address indexed user, uint256 amount);
     event RevenueInjected(uint256 amount);

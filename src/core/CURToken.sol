@@ -29,5 +29,4 @@ contract CURToken is ERC20 {
     constructor() ERC20("CURToken", "CUR") {
         _mint(msg.sender, TOTAL_SUPPLY);
     }
-
 }

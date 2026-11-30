@@ -346,7 +346,7 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
 
     /**
      * @notice Pause the contract (emergency stop)
-     * @dev Only callable by contract owner. 
+     * @dev Only callable by contract owner.
      *      When paused, mint is blocked. `redeem` and `transfer` remain unaffected.
      */
     function pause() public onlyOwner {

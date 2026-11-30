@@ -444,6 +444,7 @@ contract IntegrationTest is Test {
         vm.expectRevert(IncentiveGauge.ZeroReward.selector);
         gauge.getReward();
     }
+
     function test_Integration_Expiry_KeepNFTForSeamlessRelock() public {
         vm.startPrank(alice);
         staking.stake(1000 * 1e18);
@@ -457,7 +458,7 @@ contract IntegrationTest is Test {
 
         vm.prank(alice);
         veLock.lock(180 days);
-        assertEq(veLock.getBonus(alice), 1.65e18); 
+        assertEq(veLock.getBonus(alice), 1.65e18);
 
         vm.warp(block.timestamp + 180 days + 1);
 
@@ -467,7 +468,7 @@ contract IntegrationTest is Test {
         gauge.checkpoint(50);
 
         assertTrue(nftChecker.isUserBound(alice));
-    
+
         vm.prank(alice);
         veLock.lock(180 days);
         assertEq(veLock.getBonus(alice), 1.65e18);
@@ -594,14 +595,14 @@ contract IntegrationTest is Test {
 
         uint256 expectedPenalty = veLock.calculatePenalty(alice);
         assertGt(expectedPenalty, 0);
-    
+
         vm.prank(alice);
         veLock.earlyUnlock();
 
         assertEq(curToken.balanceOf(address(revenue)), expectedPenalty);
-    
+
         uint256 rateBefore = sCURToken.getExchangeRate();
-    
+
         vm.prank(owner);
         revenue.injectToSCUR(expectedPenalty);
 
@@ -627,7 +628,7 @@ contract IntegrationTest is Test {
 
         uint256 beforeRate = sCURToken.getExchangeRate();
         uint256 beforeStakingBalance = curToken.balanceOf(address(staking));
-    
+
         vm.prank(owner);
         revenue.injectToSCUR(idleAmount);
 

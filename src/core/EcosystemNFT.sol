@@ -10,7 +10,7 @@ import "@openzeppelin/contracts/access/Ownable.sol";
  * @dev Each deployment represents an independent NFT collection.
  *      Permission tiers (MID/HIGH) are managed by binding the contract address in NFTChecker.
  */
-contract EcosystemNFT is ERC721, Ownable{
+contract EcosystemNFT is ERC721, Ownable {
     /// @notice The next token ID to be minted. Starts from 1 to align with industry standards.
     uint256 private _nextTokenId = 1;
 
@@ -23,8 +23,8 @@ contract EcosystemNFT is ERC721, Ownable{
      * @param name_ Name of the NFT collection (e.g., "CUR Contributor")
      * @param symbol_ Symbol of the NFT collection (e.g., "CUR-C")
      */
-    constructor(string memory name_, string memory symbol_) ERC721(name_, symbol_) Ownable(msg.sender){}
-    
+    constructor(string memory name_, string memory symbol_) ERC721(name_, symbol_) Ownable(msg.sender) { }
+
     /**
      * @notice Mints a new NFT to the specified address.
      * @dev Only callable by the contract owner (Timelock/Multisig).
@@ -35,4 +35,4 @@ contract EcosystemNFT is ERC721, Ownable{
         uint256 tokenId = _nextTokenId++;
         _safeMint(to, tokenId);
     }
-}    
+}

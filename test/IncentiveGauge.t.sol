@@ -426,18 +426,18 @@ contract IncentiveGaugeTest is Test {
         veLock.setLockEndTime(alice, block.timestamp + 30 days);
 
         vm.expectEmit(true, false, false, true);
-        emit ExpiryEventInvalidated(alice, 2); 
+        emit ExpiryEventInvalidated(alice, 2);
 
-        vm.prank(address(veLock)); 
+        vm.prank(address(veLock));
         gauge.executeLock(alice);
 
         (,,,, uint256 v1,,) = gauge.positions(alice, 1);
         assertEq(v1, 2);
-   
+
         vm.expectEmit(true, false, false, true);
         emit ExpiryEventInvalidated(alice, 3);
 
-        vm.prank(address(veLock)); 
+        vm.prank(address(veLock));
         gauge.executeEarlyUnlock(alice, 100 * 1e18);
 
         (,,,, uint256 v2,,) = gauge.positions(alice, 1);
@@ -913,7 +913,7 @@ contract IncentiveGaugeTest is Test {
         assertEq(bobWeight, amount * 2);
         assertEq(charlieWeight, amount * 2);
         assertEq(gauge.totalWeight(), amount * 5);
-    
+
         (queueLength,, hasPending) = gauge.getExpiryQueueStatus();
         assertEq(queueLength, 2);
         assertTrue(hasPending);

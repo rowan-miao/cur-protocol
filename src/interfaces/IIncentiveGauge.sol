@@ -17,7 +17,10 @@ interface IIncentiveGauge {
     function getRemainingRewards() external view returns (uint256);
     function getCurrentEmissionRate() external view returns (uint256);
     function getUserAmount(address user) external view returns (uint256);
-    function getExpiryQueueStatus() external view returns (uint256 queueLength, uint256 nextExpiryTime, bool hasPendingExpiry);
+    function getExpiryQueueStatus()
+        external
+        view
+        returns (uint256 queueLength, uint256 nextExpiryTime, bool hasPendingExpiry);
     function checkpoint(uint256 maxSteps) external;
     function flushIdleRewards() external;
     function paused() external view returns (bool);

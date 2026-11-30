@@ -143,8 +143,8 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
 
     /**
      * @notice Injects CUR into CURStaking to increase the sCUR exchange rate.
-     * @dev The limit is based on the actual token balance (balanceOf) rather than 
-     *      a recorded accounting variable, ensuring that funds from penalties, 
+     * @dev The limit is based on the actual token balance (balanceOf) rather than
+     *      a recorded accounting variable, ensuring that funds from penalties,
      *      confiscated rewards, and idle emissions can always be injected.
      * @param amount Amount of CUR to inject
      */
@@ -178,7 +178,7 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     function injectAll() public onlyOwner nonReentrant whenNotPaused {
         uint256 amount = curToken.balanceOf(address(this));
         if (amount < threshold) revert BelowThreshold();
-        
+
         _injectToSCUR(amount);
 
         emit RevenueInjectedAll(amount);
