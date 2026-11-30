@@ -144,6 +144,7 @@ contract CURStakingTest is Test {
     uint256 public constant PRECISION = 1e18;
     uint256 public constant TOTAL_SUPPLY = 100_000_000 * 1e18;
     uint256 public constant INITIAL_EXCHANGE_RATE = 1e18;
+    uint256 internal baseSnapshot;
 
     // Events
     event Staked(address indexed user, uint256 CURAmount, uint256 sCURAmount);
@@ -189,6 +190,11 @@ contract CURStakingTest is Test {
 
         vm.stopPrank();
 
+        vm.deal(owner, 100 ether);
+        vm.deal(alice, 100 ether);
+        vm.deal(bob, 100 ether);
+        vm.deal(charlie, 100 ether);
+
         vm.prank(alice);
         curToken.approve(address(staking), type(uint256).max);
         vm.prank(bob);
@@ -202,6 +208,19 @@ contract CURStakingTest is Test {
         sCURToken.approve(address(staking), type(uint256).max);
         vm.prank(charlie);
         sCURToken.approve(address(staking), type(uint256).max);
+
+        vm.label(address(curToken), "CURToken");
+        vm.label(address(sCURToken), "sCURToken");
+        vm.label(address(staking), "CURStaking");
+        vm.label(address(revenuePool), "RevenueRebatePool");
+        vm.label(address(gauge), "MockGauge");
+        vm.label(address(veLock), "MockVeLock");
+        vm.label(owner, "Owner");
+        vm.label(alice, "Alice");
+        vm.label(bob, "Bob");
+        vm.label(charlie, "Charlie");
+
+        baseSnapshot = vm.snapshotState();
     }
 
     // ============================================

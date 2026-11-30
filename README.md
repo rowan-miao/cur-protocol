@@ -8,13 +8,13 @@ Users stake $CUR and receive $sCUR as a liquid staking receipt token. The protoc
 
 - **Liquid Staking**
   - Stake $CUR and receive $sCUR.
-  - $sCUR is minted 1:1 with deposited $CUR.
+  - $sCUR is minted based on the current exchange rate (not hardcoded 1:1) to prevent arbitrage and dilution.
   - $sCUR remains transferable as a liquid staking receipt.
 
 - **Dynamic Exchange Rate**
-  - The amount of $sCUR does not automatically increase when protocol revenue is generated.
+  - The amount of $sCUR does not automatically increase when protocol revenue is generated (no rebase).
   - Instead, protocol revenue increases the underlying $CUR backing the system.
-  - The economic value of $sCUR is reflected through the dynamic exchange rate.
+  - The economic value of $sCUR is reflected through the dynamic upward-only exchange rate.
 
 - **Compound-style Reward Distribution**
   - Rewards are distributed using a global reward index.
@@ -22,16 +22,19 @@ Users stake $CUR and receive $sCUR as a liquid staking receipt token. The protoc
   - User weight affects reward distribution only, not the total amount of rewards released by the protocol.
 
 - **Time-weighted Locking**
-  - Longer lock periods provide higher reward weight coefficients.
+  - Longer lock periods provide higher reward weight coefficients (1.15x to 2.50x).
   - Lock durations range from 30 days to 730 days.
+  - Early unlock is supported with a proportional penalty.
 
-- **NFT-based Lock Permissions**
-  - NFTs are used as permission mechanisms for advanced lock tiers.
-  - NFT ownership can unlock access to higher lock tiers and longer lock durations.
+- **Dynamic NFT-based Lock Permissions**
+  - NFTs serve as permission tickets for advanced lock tiers (TIER_MID unlocks 365 days, TIER_HIGH unlocks 730 days).
+  - **Transfer-Aware Protection**: Protocol dynamically verifies the real-time `ownerOf` the NFT. If a user sells the NFT, their privilege is immediately revoked (though existing locked positions retain their historical weight snapshots).
+  - **Seamless Takeover**: The new buyer of the NFT can seamlessly bind it and inherit the privileges.
+  - **Anti-DoS**: NFT contract calls are wrapped in `try/catch` to prevent malicious NFTs from locking protocol functions.
 
 - **Protocol Revenue Rebate**
-  - Protocol revenue is routed through the RevenueRebatePool and contributes to the underlying CUR value supporting sCUR.
-  
+  - Protocol revenue (external donations, unlock penalties, confiscated rewards, and idle emissions) is routed to the `RevenueRebatePool`.
+  - The pool uses a physical balance-based injection mechanism to guarantee that all collected revenue is fully injected into `CURStaking`, directly boosting the $sCUR exchange rate.
 
 ---
 
@@ -43,6 +46,7 @@ cur-protocol/
 │ ├── core/
 │ │ ├── CURToken.sol 
 │ │ ├── sCUR.sol
+│ │ ├── EcosystemNFT.sol
 │ │ └── CURStaking.sol 
 │ ├── modules/
 │ │ ├── IncentiveGauge.sol
@@ -93,18 +97,19 @@ graph TD
 ```
 ---
                        
-## Core Contracts
+## Core & Module Contracts
 
 | Contract | Description | 
 |-----------|------|
-| `CURToken.sol` | ERC-20 staking token | 
-| `sCUR.sol` | Liquid staking receipt token |
-| `CURStaking.sol` | Core staking and reward settlement contract | 
-| `IncentiveGauge.sol` | Handles staking incentive and reward distribution |
-| `veCURLock.sol` | Manages time-based locking and bonus coefficients | 
-| `NFTChecker.sol` | Verifies NFT ownership and lock permissions |
-| `RevenueRebatePool.sol` | Handles protocol revenue collection and rebate into the staking system |
-| `Airdrop.sol` | Community airdrop distribution | 
+| `CURToken.sol` | ERC-20 base governance and reward token (Fixed supply: 100M). | 
+| `sCUR.sol` | ERC-20 liquid staking receipt token representing staked CUR. |
+| `CURStaking.sol` | Core staking contract for depositing CUR and minting sCUR. | 
+| `IncentiveGauge.sol` | Manages inflation emissions and distributes CUR rewards based on locked weight. |
+| `veCURLock.sol` | Manages time-based lock commitments and calculates bonus multipliers. | 
+| `NFTChecker.sol` | Validates dynamic NFT ownership and enforces max lock duration tiers. |
+| `RevenueRebatePool.sol` | Collects protocol revenue/penalties and injects them to increase the sCUR exchange rate. |
+| `EcosystemNFT.sol` | ERC-721 collections representing ecosystem achievements and permissions. |
+| `Airdrop.sol` | Community airdrop distribution mechanism. |
 
 ---
 

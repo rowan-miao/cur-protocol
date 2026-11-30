@@ -3,33 +3,13 @@ pragma solidity ^0.8.28;
 
 import "forge-std/Test.sol";
 import "../src/modules/NFTChecker.sol";
+import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 
-contract MockERC721 {
-    mapping(uint256 => address) public owners;
-    mapping(address => uint256) public balances;
-    uint256 public totalSupply;
+contract MockERC721 is ERC721{
+    constructor(string memory _name, string memory _symbol) ERC721(_name, _symbol) {}
 
-    string public name;
-    string public symbol;
-
-    constructor(string memory _name, string memory _symbol) {
-        name = _name;
-        symbol = _symbol;
-    }
-
-    function mint(address to, uint256 tokenId) public {
-        owners[tokenId] = to;
-        balances[to]++;
-        totalSupply++;
-    }
-
-    function ownerOf(uint256 tokenId) public view returns (address) {
-        require(owners[tokenId] != address(0), "Token does not exist");
-        return owners[tokenId];
-    }
-
-    function balanceOf(address owner) public view returns (uint256) {
-        return balances[owner];
+    function mint(address to, uint256 tokenId) external {
+        _safeMint(to, tokenId);
     }
 }
 
@@ -248,14 +228,19 @@ contract NFTCheckerTest is Test {
         vm.expectRevert(NFTChecker.UserAlreadyBound.selector);
         nftChecker.bindNFT(address(midNFT), 1);
     }
-
-    function test_bindNFT_NFTAlreadyBound() public {
+    
+    function test_bindNFT_PositionLocked() public {
         vm.prank(alice);
-        nftChecker.bindNFT(address(highNFT), 101);
+        nftChecker.bindNFT(address(midNFT), 1);
 
-        vm.prank(bob);
-        vm.expectRevert(NFTChecker.NFTAlreadyBound.selector);
-        nftChecker.bindNFT(address(highNFT), 101);
+        mockVeLock.setLocked(alice, true);
+
+        vm.prank(alice);
+        midNFT.transferFrom(alice, bob, 1);
+    
+        vm.prank(alice);
+        vm.expectRevert(NFTChecker.PositionLocked.selector);
+        nftChecker.bindNFT(address(highNFT), 100);
     }
 
     function test_bindNFT_NotOwner() public {
@@ -306,6 +291,23 @@ contract NFTCheckerTest is Test {
         vm.prank(alice);
         vm.expectRevert(NFTChecker.PositionLocked.selector);
         nftChecker.unbindNFT();
+    }
+
+    function test_Unbind_AfterWhitelistRemoved_DoesNotRevert() public {
+        vm.prank(alice);
+        nftChecker.bindNFT(address(midNFT), 1);
+        assertTrue(nftChecker.isUserBound(alice));
+
+        vm.prank(owner);
+        nftChecker.removeWhiteListedContract(address(midNFT));
+
+        assertEq(nftChecker.getUserTier(alice), TIER_NONE);
+
+        vm.prank(alice);
+        nftChecker.unbindNFT();
+
+        (,,, bool isBound) = nftChecker.userBindings(alice);
+        assertFalse(isBound);
     }
 
     // ============================================
@@ -499,6 +501,99 @@ contract NFTCheckerTest is Test {
         assertEq(tokenId, 100);
     }
 
+    function test_TransferAfterBind_DowngradesTier() public {
+        vm.prank(owner);
+        highNFT.mint(bob, 1);
+        vm.prank(bob);
+        nftChecker.bindNFT(address(highNFT), 1);
+        assertEq(nftChecker.getUserTier(bob), 2);
+
+        vm.prank(bob);
+        highNFT.transferFrom(bob, alice, 1);
+        assertEq(nftChecker.getUserTier(bob), 0);
+    }
+
+    function test_BuyerCanOverrideBinding_WithoutCorruptingOldUser() public {
+        vm.prank(owner);
+        highNFT.mint(bob, 1);
+        vm.prank(bob);
+        nftChecker.bindNFT(address(highNFT), 1);
+
+        vm.prank(bob);
+        highNFT.transferFrom(bob, alice, 1);
+
+        vm.prank(alice);
+        nftChecker.bindNFT(address(highNFT), 1);
+
+        assertEq(nftChecker.getUserTier(alice), 2);
+
+        (address nft, uint256 tokenId, , bool isBound) = nftChecker.userBindings(bob);
+        assertTrue(isBound);
+        assertEq(nft, address(highNFT));
+
+        vm.prank(address(mockVeLock)); 
+        nftChecker.unbindNFTFor(bob); 
+        assertEq(nftChecker.getUserTier(alice), 2);
+    }
+
+    function test_OldUser_CannotRegainTierAfterTransfer() public {
+        vm.prank(owner);
+        highNFT.mint(alice, 1);
+        vm.prank(alice);
+        nftChecker.bindNFT(address(highNFT), 1);
+        assertEq(nftChecker.getUserTier(alice), 2);
+
+        vm.prank(alice);
+        highNFT.transferFrom(alice, bob, 1);
+
+        vm.prank(bob);
+        nftChecker.bindNFT(address(highNFT), 1);
+
+        assertEq(nftChecker.getUserTier(alice), 0);
+    }
+
+    function test_OldUser_CanRegainTierWithNewNFT() public {
+        vm.prank(owner);
+        highNFT.mint(alice, 1);
+        vm.prank(alice);
+        nftChecker.bindNFT(address(highNFT), 1);
+
+        vm.prank(alice);
+        highNFT.transferFrom(alice, bob, 1);
+
+        assertEq(nftChecker.getUserTier(alice), 0);
+
+        vm.prank(owner);
+        highNFT.mint(alice, 2);
+
+        vm.prank(alice);
+        nftChecker.bindNFT(address(highNFT), 2);
+
+        assertEq(nftChecker.getUserTier(alice), 2);
+    }
+
+    function test_SelfRebind_AfterSellingOldNFT() public {
+        vm.prank(alice);
+        nftChecker.bindNFT(address(midNFT), 1);
+        assertEq(nftChecker.getUserTier(alice), TIER_MID);
+
+        vm.prank(alice);
+        midNFT.transferFrom(alice, bob, 1);
+
+        vm.prank(owner);
+        highNFT.mint(alice, 2);
+
+        vm.prank(alice);
+        nftChecker.bindNFT(address(highNFT), 2);
+
+        assertEq(nftChecker.getUserTier(alice), TIER_HIGH);
+
+        vm.prank(bob);
+        nftChecker.bindNFT(address(midNFT), 1);
+        assertEq(nftChecker.getUserTier(bob), TIER_MID);
+    }
+
+
     // ============================================
     // Fuzz Tests
     // ============================================
@@ -516,8 +611,7 @@ contract NFTCheckerTest is Test {
     }
 
     function testFuzz_BindNFT_ValidTokenId(uint256 tokenId) public {
-        vm.assume(tokenId > 0);
-        vm.assume(tokenId < 10_000);
+        tokenId = bound(tokenId, 3, 9999);
 
         vm.prank(owner);
         midNFT.mint(alice, tokenId);

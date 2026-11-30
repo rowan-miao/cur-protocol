@@ -281,9 +281,9 @@ CURStaking 是用户质押 CUR 和赎回 CUR 的主要入口，负责协调 CUR 
 
 **正常解锁（unlock）**
 - 锁仓到期后可正常解锁
-- 无惩罚
-- 加成系数重置为 1.0x
-- 权重按当前质押量重算
+- 无惩罚，不扣除本金
+- 结算时机：调用 unlock() 时不会立即重置权重和加成系数。系统将该操作推入结算队列，需经 checkpoint 处理后，加成系数才重置为 1.0x，权重才按当前质押量降级重算。
+- NFT 状态：到期正常解锁不会自动解除 NFT 绑定，保留绑定状态以便用户无缝续锁；若用户不再续锁，可自行手动调用解绑。
 
 **提前解锁（earlyUnlock）**
 - 锁仓到期前可提前解锁，但触发惩罚
@@ -309,14 +309,16 @@ CURStaking 是用户质押 CUR 和赎回 CUR 的主要入口，负责协调 CUR 
 
 #### 5.5.1 功能描述
 
-NFTChecker 管理 NFT 白名单，验证用户 NFT 持有情况，决定用户可用的最大锁仓时长。
+NFTChecker 管理可信 NFT 合约白名单。它通过动态校验用户的 NFT 持有状态，实时决定用户可用的最大锁仓时长，防止用户通过转让 NFT 来滥用高等级权限。
 
 #### 5.5.2 用户能做什么
 
 | 操作 | 说明 | 前提 |
 |---|---|---|
-| 绑定 NFT（`bindNFT(nftContract, tokenId)`） | 绑定 NFT 以获得锁仓权限 | NFT 在白名单中、用户持有该 NFT、用户未绑定、NFT 未被绑定 |
-| 解绑 NFT（`unbindNFT()`） | 解除自己的 NFT 绑定 | 未锁仓、已绑定 |
+| 绑定 NFT（`bindNFT(nftContract, tokenId)`） | 绑定 NFT 以获得锁仓档位权限 | NFT 在白名单中、用户当前真实持有该 NFT |
+| 解绑 NFT（`unbindNFT()`） | 解除自己的 NFT 绑定 | 已绑定、当前未处于锁仓状态 |
+| 转让 NFT（ERC721 转账 | 在二级市场或其他地址间转移 NFT | 协议不干涉转让。但转让后，原持有人的特权实时失效，新持有人可重新绑定接管。 |
+
 
 #### 5.5.3 NFT 等级与权限
 
@@ -333,23 +335,24 @@ NFTChecker 管理 NFT 白名单，验证用户 NFT 持有情况，决定用户�
 
 **绑定（bindNFT）**
 - 用户必须是 NFT 的持有者（`ownerOf(tokenId)` 校验）
-- 同一用户同时只能绑定 1 个 NFT
-- 同一 NFT 同时只能绑定 1 个用户
+- 系统允许“抢占覆盖”：如果该 NFT 曾被原主人绑定，但原主人已将其卖出，新买家来绑定时，系统将自动接管全局归属权，允许新买家绑定。原主人的历史记录将被安全隔离清理，不影响其其他有效绑定。
 - NFT 合约必须在白名单中
 
 **解绑（unbindNFT）**
-- **锁仓期间不能解绑**（`PositionLocked`）
+- 锁仓期间不能解绑（`PositionLocked`）,用户若想在锁仓期间解绑，必须走 earlyUnlock（接受罚金）
 - 未绑定 NFT 时不能解绑（`NotBound`）
-- 解绑后 NFT 恢复自由，可用于其他账户
 
-**权限生效**
-- 权限变化仅影响后续锁仓，不回溯历史奖励
+
+**转让与失权（动态校验）**
+- 权限实时失效：一旦 NFT 发生转让，原绑定者的权限将立即失效。他无法再使用该 NFT 对应的档位发起任何新的锁仓。
+- 买家无缝接管：新买家获得 NFT 后，可以随时调用 bindNFT 接管该档位权限。
+- 历史快照不变：原绑定者在转让前已经成功创建的锁仓仓位及其权重加成，按当时的快照继续生效至该仓位自然到期，不因转让而回溯降级。
 
 #### 5.5.5 用户价值
 
-- **身份权益**：NFT 持有者解锁更高锁仓档位
-- **防滥用**：同一 NFT 不能同时绑定多个账户
-- **灵活性**：可随时解绑（未锁仓时）
+- **身份权益**：真实持有高等级 NFT 的用户，解锁更高锁仓档位，获得更高的权重加成
+- **防白嫖与防滥用**：引入动态校验机制，彻底斩断了“卖号（转让 NFT）后继续享受高等级待遇”的套利路径
+- **资产自由流通**：不强制将 NFT 与地址永久死锁，用户既可以在二级市场自由交易，买家也能顺畅继承该 NFT 带来的协议权益
 
 ---
 
@@ -373,13 +376,16 @@ NFTChecker 管理 NFT 白名单，验证用户 NFT 持有情况，决定用户�
 #### 5.6.3 业务规则
 
 **收入来源**
-- 协议手续费、生态分红等外部收入
-- 提前解锁的罚没资金
+- 外部注入：协议手续费、生态分红等（通过 depositRevenue）。
+- 惩罚罚没：提前解锁（earlyUnlock）与紧急退出（emergencyWithdraw）产生的本金罚金。
+- 奖励没收：上述惩罚操作中，用户被没收的未领取 CUR 奖励。
+- 空窗期排放：全网无人质押时，Gauge 暂存的 idleRewards。
 
 **注入机制**
-- 收入注入 CURStaking，调用 `updateExchangeRate` 提升 sCUR 汇率
+- 注入的上限直接以反哺池当前持有的真实 CUR 余额（balanceOf）为准
+- 调用 CURStaking 更新汇率，提升 sCUR 价值
 - 仅当 sCUR 总供应量 > 0 时可注入
-- 汇率只升不降
+- 汇率只升不降，资金单向流入 CURStaking
 
 **用户受益**
 - 所有 sCUR 持有者按持有比例分享收益
@@ -721,9 +727,9 @@ Scenario: 用户成功正常解锁
   And  veCURLock 的 totalLocked 减少 1000
   And  触发 Unlocked(alice, 1000) 事件
   And  incentiveGauge.executeUnlock(alice) 被调用
-  Then gauge 中 alice 的 weight 仍为 1150（未变化）
+  Then gauge 中 alice 的 weight 仍为 1150（未变化，需等 checkpoint 降级）
   And  触发 UnlockExecuted(alice) 事件
-  And  如果用户绑定了 NFT，则解除绑定，触发 NFTUnbound 事件
+  And  用户 alice 的 NFT 仍然保持绑定状态（isUserBound 为 true，不触发 NFTUnbound 事件）
 
 Scenario: 用户尝试在锁仓到期前正常解锁
   Given 用户 alice 已锁仓 1000 sCUR 30 天
@@ -1511,7 +1517,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 为了防止这部分通胀被后续的投机者（如闪电贷用户）恶意狙击并独吞，协议采用以下机制：
 - 1. 当 `totalWeight == 0` 时，产生的奖励不会累加到 `rewardPerToken`，而是暂存于 `accumulatedIdleRewards`。
 - 2. 在任何用户触发质押、领取奖励或主动调用 `flushIdleRewards()` 时，这些闲置奖励将被100% 无条件转移至 `RevenueRebatePool`（协议收入反哺池）。
-- 3. 进入反哺池后，这笔 CUR 将作为真实收益注入 `CURStaking`，用于提升 `sCUR` 的兑换率，最终惠及全网的 `sCUR` 持有者。
+- 3. 进入反哺池后，这笔 CUR 将直接计入反哺池的物理余额。Owner 或协议守护者可随时调用 `injectToSCUR`（或 `injectAll`），将池内所有余额作为真实收益注入 `CURStaking`。此举将直接提升 `sCUR` 的兑换率，最终惠及全网的 `sCUR` 持有者。
 
 ----
 
@@ -1522,8 +1528,8 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 要求 | 说明 |
 |---|---|
 | 防重入攻击 | 所有涉及外部调用的函数具备防重入能力 |
-| 权限控制 | 敏感操作（铸币、暂停、参数调整）严格权限控制 |
-| 紧急暂停 | 检测到异常时可暂停关键操作，但允许用户紧急提取本金 |
+| 权限控制 | 敏感操作（sCUR 铸币、业务合约暂停、参数调整）严格由 Owner 权限控制 |
+| 紧急暂停 | 异常时仅允许暂停业务逻辑（如质押、解锁、发奖），不冻结代币级转账，但允许用户紧急提取本金 |
 | 防时间操纵 | 奖励分配基于累积模型，不依赖单次时间点 |
 | 防除零错误 | 所有除法运算确保分母非零 |
 
@@ -1531,20 +1537,20 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 
 | 要求 | 说明 |
 |---|---|
-| 可暂停 | 合约可被 Owner 暂停，暂停期间停止铸币、奖励分发 |
-| 紧急提取 | 暂停期间允许用户通过 `emergencyWithdraw` 提取本金，未领取奖励清零 |
-| 可恢复 | 暂停后可恢复，恢复后功能正常 |
+| 可暂停 | 核心业务合约（`CURStaking`、`veCURLock`、`IncentiveGauge`）及凭证代币（`sCUR`）可被 Owner 暂停，暂停期间停止对应业务逻辑。`CURToken` 作为纯流通代币，不设暂停开关，转账永远畅通 |
+| 紧急提取 | 任一核心合约处于暂停状态时，系统自动进入紧急模式，允许用户通过 `emergencyWithdraw` 提取本金 |
 | 多签控制 | 关键权限由多签钱包 + Timelock 控制 |
 
 **紧急提取规则**：
 
 | 项目 | 说明 |
 |---|---|
-| 触发条件 | 合约处于暂停状态（`whenPaused`） |
+| 触发条件 | 多级熔断机制：当 `CURStaking`、`IncentiveGauge`、`veCURLock` 或 `sCUR` 中任意一个合约处于暂停状态时，自动激活紧急提取通道 |
 | 用户操作 | `CURStaking.emergencyWithdraw()` |
 | 提取内容 | 矿池中的 sCUR + 钱包中的 sCUR，全部赎回为 CUR |
-| 奖励处理 | 未领取奖励全部清零（放弃） |
-| 触发事件 | `EmergencyWithdrawn(user, totalSCUR, CURAmount)` |
+| 奖励处理 | 未领取奖励全部清零（放弃，直接没收进 `RevenueRebatePool`） |
+| 罚金处理 | 若用户处于锁仓期，按 earlyUnlock 同等规则扣除罚金后，退还剩余本金） |
+| 触发事件 | `EmergencyWithdrawn(user, totalSCUR, actualSCURToRedeem)` |
 
 ### 8.3 可扩展性要求
 
@@ -1560,7 +1566,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 |---|---|
 | 时间锁延迟 | 敏感参数调整需经过3 天时间锁公示期 |
 | 不可篡改项 | 释放速率按预设 4 年计划执行，不可通过治理修改 |
-| 所有权移交 | 部署后将所有权移交给 Timelock，由多签管理 |
+| 所有权移交 | 部署后将所有核心合约的所有权移交至 Timelock（时间锁），由多签钱包统一管理 |
 
 ### 8.5 性能与体验要求
 
@@ -1595,7 +1601,6 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | `UserAlreadyBound` | 用户已绑定 NFT，无法再次绑定 | `revert`|
 | `NFTAlreadyBound` | NFT 已被其他用户绑定 | `revert` |
 | `NotOwner` | 调用者不是 NFT 持有者 | `revert` |
-| `ExceedsRevenue` | 注入金额超过可用收入 | `revert` |
 | `BelowThreshold` | 收入低于注入阈值 | `revert` |
 | `NoSCURSupply` | sCUR 总供应量为 0，无法注入 | `revert` |
 | `ZeroSCUR` | 用户在矿池中没有 sCUR | `revert` |

@@ -444,6 +444,34 @@ contract IntegrationTest is Test {
         vm.expectRevert(IncentiveGauge.ZeroReward.selector);
         gauge.getReward();
     }
+    function test_Integration_Expiry_KeepNFTForSeamlessRelock() public {
+        vm.startPrank(alice);
+        staking.stake(1000 * 1e18);
+        staking.enterGauge(1000 * 1e18);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        mockMidNFT.mint(alice, 1);
+        vm.prank(alice);
+        nftChecker.bindNFT(address(mockMidNFT), 1);
+
+        vm.prank(alice);
+        veLock.lock(180 days);
+        assertEq(veLock.getBonus(alice), 1.65e18); 
+
+        vm.warp(block.timestamp + 180 days + 1);
+
+        vm.prank(alice);
+        veLock.unlock();
+
+        gauge.checkpoint(50);
+
+        assertTrue(nftChecker.isUserBound(alice));
+    
+        vm.prank(alice);
+        veLock.lock(180 days);
+        assertEq(veLock.getBonus(alice), 1.65e18);
+    }
 
     function test_Integration_Unlock_RevertsWhenNotExpired() public {
         vm.startPrank(alice);
@@ -553,6 +581,59 @@ contract IntegrationTest is Test {
         assertEq(curToken.balanceOf(address(revenue)), revenueCURBalBefore + expectedPenalty);
 
         assertFalse(veLock.isLocked(alice));
+    }
+
+    function test_Integration_EarlyUnlockPenalty_CanBeInjectedToStaking() public {
+        vm.startPrank(alice);
+        staking.stake(1000 * 1e18);
+        staking.enterGauge(1000 * 1e18);
+        veLock.lock(180 days);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 90 days);
+
+        uint256 expectedPenalty = veLock.calculatePenalty(alice);
+        assertGt(expectedPenalty, 0);
+    
+        vm.prank(alice);
+        veLock.earlyUnlock();
+
+        assertEq(curToken.balanceOf(address(revenue)), expectedPenalty);
+    
+        uint256 rateBefore = sCURToken.getExchangeRate();
+    
+        vm.prank(owner);
+        revenue.injectToSCUR(expectedPenalty);
+
+        uint256 rateAfter = sCURToken.getExchangeRate();
+        assertGt(rateAfter, rateBefore);
+        assertEq(curToken.balanceOf(address(revenue)), 0);
+    }
+
+    function test_Integration_IdleRewards_CanBeInjectedToStaking() public {
+        vm.prank(alice);
+        staking.stake(1000 * 1e18);
+
+        vm.warp(block.timestamp + 10 days);
+        gauge.checkpoint(50);
+
+        uint256 idleAmount = gauge.accumulatedIdleRewards();
+        assertGt(idleAmount, 0);
+
+        gauge.flushIdleRewards();
+
+        uint256 beforeRevenueBalance = curToken.balanceOf(address(revenue));
+        assertEq(beforeRevenueBalance, idleAmount);
+
+        uint256 beforeRate = sCURToken.getExchangeRate();
+        uint256 beforeStakingBalance = curToken.balanceOf(address(staking));
+    
+        vm.prank(owner);
+        revenue.injectToSCUR(idleAmount);
+
+        assertEq(curToken.balanceOf(address(revenue)), beforeRevenueBalance - idleAmount);
+        assertEq(curToken.balanceOf(address(staking)), beforeStakingBalance + idleAmount);
+        assertGt(sCURToken.getExchangeRate(), beforeRate);
     }
 
     function test_Integration_EarlyUnlock_AfterRateGrowth() public {
@@ -680,6 +761,43 @@ contract IntegrationTest is Test {
 
         vm.prank(alice);
         gauge.getReward();
+    }
+
+    function test_Integration_EarlyUnlock_WorksWhenStakingIsPaused() public {
+        vm.startPrank(alice);
+        staking.stake(1000 * 1e18);
+        staking.enterGauge(1000 * 1e18);
+        veLock.lock(180 days);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 90 days);
+
+        uint256 revenueBefore = curToken.balanceOf(address(revenue));
+        uint256 aliceCURBefore = curToken.balanceOf(alice);
+
+        uint256 expectedPenalty = veLock.calculatePenalty(alice);
+        assertGt(expectedPenalty, 0);
+
+        vm.prank(owner);
+        staking.pause();
+        assertTrue(staking.paused());
+
+        vm.prank(alice);
+        veLock.earlyUnlock();
+        assertFalse(veLock.isLocked(alice));
+
+        uint256 revenueAfter = curToken.balanceOf(address(revenue));
+        assertEq(revenueAfter - revenueBefore, expectedPenalty);
+
+        uint256 aliceCURAfter = curToken.balanceOf(alice);
+        assertEq(aliceCURAfter, aliceCURBefore);
+        assertEq(gauge.getUserAmount(alice), 1000 * 1e18 - expectedPenalty);
+
+        assertTrue(staking.paused());
+
+        vm.prank(owner);
+        staking.unpause();
+        assertFalse(staking.paused());
     }
 
     function test_Integration_EmergencyWithdraw_RecordsAndClearsPendingWeight() public {
@@ -981,5 +1099,55 @@ contract IntegrationTest is Test {
         assertFalse(veLock.isLocked(alice));
         (, uint256 weightAfter,,) = gauge.users(alice);
         assertEq(weightAfter, 1000 * 1e18);
+    }
+
+    function test_Integration_TransferNFT_LockSnapshotKept_ButCannotRelock() public {
+        vm.startPrank(alice);
+        staking.stake(1000 * 1e18);
+        staking.enterGauge(1000 * 1e18);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        mockHighNFT.mint(alice, 1);
+        vm.prank(alice);
+        nftChecker.bindNFT(address(mockHighNFT), 1);
+
+        vm.prank(alice);
+        veLock.lock(730 days);
+        assertEq(veLock.getBonus(alice), 2.5e18);
+
+        (, uint256 weightBefore,,) = gauge.users(alice);
+        assertEq(weightBefore, 2500 * 1e18);
+
+        vm.prank(alice);
+        mockHighNFT.transferFrom(alice, bob, 1);
+
+        (, uint256 weightAfterTransfer,,) = gauge.users(alice);
+        assertEq(weightAfterTransfer, 2500 * 1e18);
+
+        vm.warp(block.timestamp + 10 days);
+        vm.prank(alice);
+        veLock.earlyUnlock();
+
+        vm.prank(alice);
+        staking.stake(500 * 1e18);
+
+        vm.prank(alice);
+        staking.enterGauge(500 * 1e18);
+
+        vm.prank(alice);
+        vm.expectRevert(veCURLock.DurationExceedsPermission.selector);
+        veLock.lock(730 days);
+
+        vm.prank(bob);
+        nftChecker.bindNFT(address(mockHighNFT), 1);
+
+        vm.startPrank(bob);
+        staking.stake(1000 * 1e18);
+        staking.enterGauge(1000 * 1e18);
+        veLock.lock(730 days);
+        vm.stopPrank();
+
+        assertEq(veLock.getBonus(bob), 2.5e18);
     }
 }

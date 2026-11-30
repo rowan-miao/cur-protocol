@@ -161,6 +161,16 @@ contract veCURLockTest is Test {
         vm.stopPrank();
 
         sCURToken.mint(alice, 5000 * 1e18);
+
+        vm.label(address(curToken), "CURToken");
+        vm.label(address(sCURToken), "sCURToken");
+        vm.label(address(nftChecker), "MockNFTChecker");
+        vm.label(address(incentiveGauge), "MockGauge");
+        vm.label(address(veLock), "veLock");
+        vm.label(owner, "Owner");
+        vm.label(alice, "Alice");
+        vm.label(bob, "Bob");
+        vm.label(curStaking, "CURStaking");
     }
 
     // ============================================
@@ -359,6 +369,10 @@ contract veCURLockTest is Test {
 
     function test_Unlock_AfterExpiry_Success() public {
         uint256 gaugeBalance = 1000 * 1e18;
+
+        nftChecker.setUserBinding(alice, 1); 
+        assertTrue(nftChecker.isUserBound(alice));
+
         incentiveGauge.setUserAmount(alice, gaugeBalance);
 
         vm.prank(alice);
@@ -372,6 +386,8 @@ contract veCURLockTest is Test {
         (,,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
         assertEq(veLock.totalLocked(), 0);
+        
+        assertTrue(nftChecker.isUserBound(alice));
     }
 
     function test_Unlock_NotLocked() public {

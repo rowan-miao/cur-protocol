@@ -5,6 +5,7 @@ import "forge-std/Script.sol";
 import "../src/core/CURToken.sol";
 import "../src/core/sCUR.sol";
 import "../src/core/CURStaking.sol";
+import "../src/core/EcosystemNFT.sol";
 import "../src/modules/veCURLock.sol";
 import "../src/modules/NFTChecker.sol";
 import "../src/modules/IncentiveGauge.sol";
@@ -109,6 +110,39 @@ contract DeployScript is Script {
 
         revenue.setGauge(address(gauge));
         console.log("RevenueRebatePool dependencies set");
+       
+        // =========================================================
+        // Deploy Ecosystem NFT Collections & Whitelist them
+        // =========================================================
+
+        // 1. 合作伙伴 NFT (中级)
+        EcosystemNFT partnerNFT = new EcosystemNFT("CUR Partner", "CUR-P");
+        nftChecker.addWhiteListedContract(address(partnerNFT), nftChecker.TIER_MID());
+        console.log("Partner NFT (MID) deployed & whitelisted:", address(partnerNFT));
+
+        // 2. 季度贡献者 NFT (中级)
+        EcosystemNFT contributorNFT = new EcosystemNFT("CUR Contributor", "CUR-C");
+        nftChecker.addWhiteListedContract(address(contributorNFT), nftChecker.TIER_MID());
+        console.log("Contributor NFT (MID) deployed & whitelisted:", address(contributorNFT));
+
+        // 3. 协议治理 NFT (中级)
+        EcosystemNFT governanceNFT = new EcosystemNFT("CUR Governance", "CUR-G");
+        nftChecker.addWhiteListedContract(address(governanceNFT), nftChecker.TIER_MID());
+        console.log("Governance NFT (MID) deployed & whitelisted:", address(governanceNFT));
+
+        // 4. 高级成就 NFT (高级)
+        EcosystemNFT achievementNFT = new EcosystemNFT("CUR Achievement", "CUR-A");
+        nftChecker.addWhiteListedContract(address(achievementNFT), nftChecker.TIER_HIGH());
+        console.log("Achievement NFT (HIGH) deployed & whitelisted:", address(achievementNFT));
+
+        // 5. 传奇 NFT (高级)
+        EcosystemNFT legendNFT = new EcosystemNFT("CUR Legend", "CUR-L");
+        nftChecker.addWhiteListedContract(address(legendNFT), nftChecker.TIER_HIGH());
+        console.log("Legend NFT (HIGH) deployed & whitelisted:", address(legendNFT));
+
+        // =========================================================
+        // Deploy Airdrop & Vesting
+        // =========================================================
 
         Airdrop airdrop = new Airdrop(address(curToken));
         console.log("Airdrop:", address(airdrop));
@@ -149,9 +183,6 @@ contract DeployScript is Script {
         // Transfer ownership to Timelock
         // =========================================================
 
-        curToken.transferOwnership(address(timelock));
-        console.log("CUR ownership -> timelock");
-
         sCURToken.transferOwnership(address(timelock));
         console.log("sCUR ownership -> Timelock");
 
@@ -173,6 +204,13 @@ contract DeployScript is Script {
         airdrop.transferOwnership(address(timelock));
         console.log("Airdrop ownership -> Timelock");
 
+        partnerNFT.transferOwnership(address(timelock));
+        contributorNFT.transferOwnership(address(timelock));
+        governanceNFT.transferOwnership(address(timelock));
+        achievementNFT.transferOwnership(address(timelock));
+        legendNFT.transferOwnership(address(timelock));
+        console.log("All EcosystemNFT ownerships -> Timelock");
+
         // =========================================================
         // Renounce deployer's Timelock admin role
         // =========================================================
@@ -190,19 +228,21 @@ contract DeployScript is Script {
         // Final verification
         // =========================================================
 
-        require(curToken.owner() == address(timelock), "CURToken owner mismatch");
         require(sCURToken.owner() == address(timelock), "sCUR owner mismatch");
         require(staking.owner() == address(timelock), "CURStaking owner mismatch");
         require(gauge.owner() == address(timelock), "Gauge owner mismatch");
         require(veLock.owner() == address(timelock), "veCURLock owner mismatch");
         require(revenue.owner() == address(timelock), "Revenue owner mismatch");
         require(nftChecker.owner() == address(timelock), "NFTChecker owner mismatch");
+        require(partnerNFT.owner() == address(timelock), "Partner NFT owner mismatch");
+        require(contributorNFT.owner() == address(timelock), "Contributor NFT owner mismatch");
+        require(governanceNFT.owner() == address(timelock), "Governance NFT owner mismatch");
+        require(achievementNFT.owner() == address(timelock), "Achievement NFT owner mismatch");
+        require(legendNFT.owner() == address(timelock), "Legend NFT owner mismatch");
         require(airdrop.owner() == address(timelock), "Airdrop owner mismatch");
 
         require(timelock.hasRole(timelock.PROPOSER_ROLE(), multisig), "Multisig proposer missing");
-
         require(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0)), "Open executor missing");
-
         require(!timelock.hasRole(defaultAdminRole, deployer), "Deployer still has Timelock admin");
 
         require(address(veLock.curStaking()) == address(staking), "Deployment Error: veLock curStaking not set");

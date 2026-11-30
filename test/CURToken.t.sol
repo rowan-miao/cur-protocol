@@ -12,12 +12,10 @@ contract CURTokenTest is Test {
     address public bob = makeAddr("bob");
     address public charlie = makeAddr("charlie");
 
-    uint256 constant TOTAL_SUPPLY = 100_000_000 * 10 ** 18;
+    uint256 constant TOTAL_SUPPLY = 100_000_000 * 1e18;
 
     event Transfer(address indexed from, address indexed to, uint256 value);
     event Approval(address indexed owner, address indexed spender, uint256 value);
-    event Paused(address account);
-    event Unpaused(address account);
 
     // ============================================
     // Setup
@@ -26,12 +24,11 @@ contract CURTokenTest is Test {
         vm.prank(owner);
         token = new CURToken();
 
-        assertEq(token.name(), "CURToken");
-        assertEq(token.symbol(), "CUR");
-        assertEq(token.decimals(), 18);
-        assertEq(token.totalSupply(), TOTAL_SUPPLY);
-        assertEq(token.balanceOf(owner), TOTAL_SUPPLY);
-        assertEq(token.owner(), owner);
+        vm.label(owner, "Owner");
+        vm.label(alice, "Alice");
+        vm.label(bob, "Bob");
+        vm.label(charlie, "Charlie");
+    
     }
 
     // ============================================
@@ -44,19 +41,20 @@ contract CURTokenTest is Test {
         assertEq(token.decimals(), 18);
         assertEq(token.totalSupply(), TOTAL_SUPPLY);
         assertEq(token.balanceOf(owner), TOTAL_SUPPLY);
-        assertEq(token.owner(), owner);
+ 
     }
 
     // ============================================
     // Transfer Tests
     // ============================================
     function test_Transfer() public {
+        uint256 supplyBefore = token.balanceOf(owner);
         uint256 amount = 1000 * 1e18;
 
         vm.prank(owner);
         token.transfer(alice, amount);
 
-        assertEq(token.balanceOf(owner), TOTAL_SUPPLY - amount);
+        assertEq(token.balanceOf(owner), supplyBefore - amount);
         assertEq(token.balanceOf(alice), amount);
     }
 
@@ -179,94 +177,7 @@ contract CURTokenTest is Test {
         token.transferFrom(alice, address(0), amount);
     }
 
-    // ============================================
-    // Pause Tests
-    // ============================================
-    function test_Pause() public {
-        vm.prank(owner);
-        token.pause();
-
-        assertTrue(token.paused());
-    }
-
-    function test_Unpause() public {
-        vm.prank(owner);
-        token.pause();
-
-        vm.prank(owner);
-        token.unpause();
-
-        assertFalse(token.paused());
-    }
-
-    function test_Transfer_WhenPaused() public {
-        vm.prank(owner);
-        token.pause();
-
-        vm.prank(owner);
-        token.transfer(alice, 1000 * 1e18);
-
-        assertEq(token.balanceOf(alice), 1000 * 1e18);
-    }
-
-    function test_Pause_Event() public {
-        vm.expectEmit(true, false, false, true);
-        emit Paused(owner);
-
-        vm.prank(owner);
-        token.pause();
-    }
-
-    function test_Unpause_Event() public {
-        vm.prank(owner);
-        token.pause();
-
-        vm.expectEmit(true, false, false, true);
-        emit Unpaused(owner);
-
-        vm.prank(owner);
-        token.unpause();
-    }
-
-    function test_Pause_NotOwner() public {
-        vm.prank(alice);
-        vm.expectRevert();
-        token.pause();
-    }
-
-    function test_Unpause_NotOwner() public {
-        vm.prank(owner);
-        token.pause();
-
-        vm.prank(alice);
-        vm.expectRevert();
-        token.unpause();
-    }
-
-    // ============================================
-    // Ownership Tests
-    // ============================================
-    function test_TransferOwnership() public {
-        vm.prank(owner);
-        token.transferOwnership(alice);
-
-        assertEq(token.owner(), alice);
-    }
-
-    function test_TransferOwnership_NotOwner() public {
-        vm.prank(alice);
-
-        vm.expectRevert();
-        token.transferOwnership(bob);
-    }
-
-    function test_TransferOwnership_ZeroAddress() public {
-        vm.prank(owner);
-
-        vm.expectRevert();
-        token.transferOwnership(address(0));
-    }
-
+   
     // ============================================
     // Edge Cases Tests
     // ============================================
@@ -312,7 +223,7 @@ contract CURTokenTest is Test {
         assertEq(token.allowance(alice, bob), amount);
     }
 
-    function test_Fuzz_transferFrom(uint256 amount, uint256 aliceBalance) public {
+    function test_Fuzz_TransferFrom(uint256 amount, uint256 aliceBalance) public {
         aliceBalance = bound(aliceBalance, 1, TOTAL_SUPPLY);
         amount = bound(amount, 1, aliceBalance);
 
