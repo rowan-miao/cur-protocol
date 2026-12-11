@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "../interfaces/IsCUR.sol";
 import "../interfaces/IIncentiveGauge.sol";
@@ -22,13 +22,15 @@ import "../interfaces/IRevenueRebatePool.sol";
  * - Lock positions to get bonus weights (via veCURLock)
  * - Emergency pause functionality
  */
-contract CURStaking is Pausable, Ownable, ReentrancyGuard {
+contract CURStaking is Pausable, Ownable, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     IERC20 public immutable curToken;
     IsCUR public immutable sCURToken;
     IIncentiveGauge public gauge;
     IveCURLock public veLock;
     IRevenueRebatePool public revenueRebatePool;
+
+    address public guardian;
 
     uint256 public constant PRECISION = 1e18;
 
@@ -64,6 +66,9 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
 
     /// @notice Emitted when RevenueRebatePool address is updated
     event RevenueRebatePoolUpdated(address indexed oldAddress, address indexed newAddress);
+
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     // ============================================
     // Errors
@@ -145,6 +150,15 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      */
     modifier onlyGaugeConfigured() {
         if (address(gauge) == address(0)) revert GaugeNotConfigured();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -235,11 +249,6 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
      */
     function enterGauge(uint256 sCURAmount) public nonReentrant whenNotPaused onlyVeLockConfigured onlyGaugeConfigured {
         if (sCURAmount == 0) revert ZeroAmount();
-
-        if (veLock.isLocked(msg.sender)) revert PositionLocked();
-
-        uint256 userBalance = sCURToken.balanceOf(msg.sender);
-        if (userBalance < sCURAmount) revert InsufficientAmount();
 
         IERC20(address(sCURToken)).safeTransferFrom(msg.sender, address(gauge), sCURAmount);
 
@@ -365,10 +374,11 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
     // ============================================
 
     /**
-     * @notice Pauses all staking operations
-     * @dev Only callable by contract owner
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 
@@ -379,6 +389,10 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
     function unpause() public onlyOwner {
         _unpause();
     }
+
+    // ============================================
+    // Configuration
+    // ============================================
 
     /**
      * @notice Updates the IncentiveGauge contract address
@@ -423,5 +437,17 @@ contract CURStaking is Pausable, Ownable, ReentrancyGuard {
         revenueRebatePool = IRevenueRebatePool(_revenueRebatePool);
 
         emit RevenueRebatePoolUpdated(address(0), _revenueRebatePool);
+    }
+
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
     }
 }

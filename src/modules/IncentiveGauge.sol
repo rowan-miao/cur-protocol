@@ -3,7 +3,7 @@ pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/structs/Heap.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -33,7 +33,7 @@ import "../interfaces/IRevenueRebatePool.sol";
  * - Position Accounting: Separates real-time user balances from historically accounted position balances and weights.
  * - All core dependencies (`curToken`, `sCURToken`, `curStake`,`veLock`, `revenueRebatePool`) are immutable to reduce configuration and attack surfaces.
  */
-contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
+contract IncentiveGauge is Pausable, Ownable, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using Heap for Heap.Uint256Heap;
     IERC20 public immutable curToken;
@@ -41,6 +41,8 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
     ICURStaking public immutable curStake;
     IveCURLock public immutable veLock;
     IRevenueRebatePool public immutable revenueRebatePool;
+
+    address public guardian;
 
     uint256 public constant PRECISION = 1e18;
 
@@ -53,6 +55,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
 
     uint256 public constant MAX_EMISSION = 40_000_000 * 1e18;
     uint256 public constant MAX_EXPIRIES_PER_CALL = 50;
+    uint256 public constant MAX_EXPIRIES_PER_USER_INTERACTION = 10;
 
     uint256 public startTime;
     uint256 public rewardPerToken;
@@ -115,7 +118,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
         uint256 accountedWeight;
         uint256 lockEndTime;
         uint256 bonusFactor;
-        uint256 lockVersion;
+        uint128 lockVersion;
         bool isBoostEnded;
         bool isClosed;
     }
@@ -197,6 +200,12 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
     /// @notice Emitted when anyone processes expired events via `checkpoint`
     event Checkpointed(address indexed caller, uint256 processedSteps, uint256 remainingQueueLength);
 
+    /// @notice Emitted when a position's `lockVersion` is incremented, invalidating any previously queued `LockExpiry` events for that position.
+    event ExpiryEventInvalidated(address indexed user, uint256 newVersion);
+
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
+
     // ============================================
     // Errors
     // ============================================
@@ -252,9 +261,6 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
     /// @notice Thrown when executeEarlyUnlock is called after the boost has already ended.
     error BoostAlreadyEnded();
 
-    /// @notice Emitted when a position's `lockVersion` is incremented, invalidating any previously queued `LockExpiry` events for that position.
-    event ExpiryEventInvalidated(address indexed user, uint256 newVersion);
-
     // ============================================
     // modifiers
     // ============================================
@@ -274,6 +280,15 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
      */
     modifier onlyVeLock() {
         if (msg.sender != address(veLock)) revert Unauthorized();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -368,7 +383,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
         if (amount == 0) revert ZeroAmount();
         if (veLock.isLocked(user)) revert WithdrawWhileLocked();
 
-        _checkpointGlobal(MAX_EXPIRIES_PER_CALL);
+        _checkpointGlobal(MAX_EXPIRIES_PER_USER_INTERACTION);
 
         UserInfo storage userInfo = users[user];
         if (userInfo.amount < amount) revert InsufficientAmount();
@@ -491,8 +506,6 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
      * @param penalty Penalty amount to burn
      */
     function executeEarlyUnlock(address user, uint256 penalty) public onlyVeLock nonReentrant {
-        _checkpointGlobal(MAX_EXPIRIES_PER_CALL);
-
         UserInfo storage userInfo = users[user];
         uint256 positionId = currentPositionId[user];
         if (positionId == 0) revert InvalidPosition();
@@ -704,7 +717,7 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
      * @param user User address
      */
     function _updateReward(address user, bool isExitingPrincipal) internal {
-        _checkpointGlobal(MAX_EXPIRIES_PER_CALL);
+        _checkpointGlobal(MAX_EXPIRIES_PER_USER_INTERACTION);
         if (!isExitingPrincipal && _hasPendingEvent()) revert CheckpointRequired();
 
         if (user != address(0)) {
@@ -1135,14 +1148,31 @@ contract IncentiveGauge is Pausable, Ownable, ReentrancyGuard {
     }
 
     // ============================================
+    // Configuration
+    // ============================================
+
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
+    }
+
+    // ============================================
     // Admin Functions
     // ============================================
 
     /**
-     * @notice Pauses the contract
-     * @dev Only callable by owner
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 

@@ -33,6 +33,9 @@ import "../interfaces/IveCURLock.sol";
  */
 contract NFTChecker is Pausable, Ownable {
     IveCURLock public veLock;
+
+    address public guardian;
+
     // ============================================
     // Constants
     // ============================================
@@ -50,9 +53,9 @@ contract NFTChecker is Pausable, Ownable {
      * @notice User NFT binding information
      */
     struct UserBinding {
-        address nftContract;
         uint256 tokenId;
-        uint256 bindTime;
+        address nftContract;
+        uint64 bindTime;
         bool isBound;
     }
 
@@ -60,12 +63,20 @@ contract NFTChecker is Pausable, Ownable {
     // State Variables
     // ============================================
 
+    /// @notice Maps a user address to their active NFT binding information.
     mapping(address => UserBinding) public userBindings;
-    mapping(address => mapping(uint256 => bool)) public nftBound;
-    mapping(address => mapping(uint256 => address)) private _nftBoundUser;
+    /// @notice Maps an NFT contract and token ID to the address of the user who currently has it bound.
+    /// @dev `address(0)` means unbound. A non-zero address is the single source of truth.
+    ///      Enables seamless takeover: a new NFT owner can overwrite the previous binding.
+    mapping(address => mapping(uint256 => address)) public nftBoundUser;
+    /// @notice Maps a whitelisted NFT contract address to its allowed tier level.
     mapping(address => uint8) public contractTiers;
 
+    /// @notice An array containing all currently whitelisted NFT contract addresses.
+    /// @dev Elements are swapped and popped on removal; array order is NOT guaranteed.
     address[] public whitelistedContractsList;
+    /// @notice Maps a whitelisted NFT contract address to its index in the `whitelistedContractsList` array.
+    /// @dev Stores `index + 1` so that `0` means "not in the list", enabling O(1) removal.
     mapping(address => uint256) private _whitelistIndex;
 
     // ============================================
@@ -82,6 +93,8 @@ contract NFTChecker is Pausable, Ownable {
     event NFTUnbound(address indexed user, address indexed nftContract, uint256 tokenId, uint8 tier);
     /// @notice Emitted when veCURLock contract address is updated
     event VeLockUpdated(address indexed oldAddress, address indexed newAddress);
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     // ============================================
     // Errors
@@ -93,10 +106,8 @@ contract NFTChecker is Pausable, Ownable {
     error InvalidTier();
     /// @notice Thrown when NFT contract is not whitelisted
     error NotWhitelisted();
-    /// @notice Thrown when user already has a bound NFT
+    /// @notice Thrown when a user attempts to bind an NFT while already holding an active binding.
     error UserAlreadyBound();
-    /// @notice Thrown when NFT is already bound by another user
-    error NFTAlreadyBound();
     /// @notice Thrown when caller is not the NFT owner
     error NotOwner();
     /// @notice Thrown when user has no bound NFT to unbind
@@ -120,6 +131,15 @@ contract NFTChecker is Pausable, Ownable {
      */
     modifier onlyVeLock() {
         if (msg.sender != address(veLock)) revert Unauthorized();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -194,30 +214,30 @@ contract NFTChecker is Pausable, Ownable {
 
     /**
      * @notice Binds an NFT to the caller's account
-     * @dev One user can only bind one NFT at a time
-     * @param nftContract NFT contract address
-     * @param tokenId NFT token ID to bind
+     * @dev Implements a "first-come, first-served with takeover" mechanism:
+     *      - If the NFT is unbound, the current owner can bind it.
+     *      - If the NFT was previously bound by someone who has since transferred it,
+     *        the new owner can bind it, effectively stripping the previous user's binding.
+     *      - A user cannot overwrite their own active binding (must unbind first or use another NFT).
+     *      - Checks `verifyOwnership` to ensure the caller is the real owner.
+     * @param nftContract The address of the whitelisted NFT contract.
+     * @param tokenId The ID of the NFT to bind.
      */
     function bindNFT(address nftContract, uint256 tokenId) public whenNotPaused {
         if (contractTiers[nftContract] == TIER_NONE) revert NotWhitelisted();
         if (!verifyOwnership(msg.sender, nftContract, tokenId)) revert NotOwner();
 
-        UserBinding memory currentBinding = userBindings[msg.sender];
-        if (currentBinding.isBound) {
-            bool isValid = _nftBoundUser[currentBinding.nftContract][currentBinding.tokenId] == msg.sender
-                && verifyOwnership(msg.sender, currentBinding.nftContract, currentBinding.tokenId);
-
-            if (isValid) revert UserAlreadyBound();
+        if (userBindings[msg.sender].isBound) {
             if (address(veLock) != address(0) && veLock.isLocked(msg.sender)) revert PositionLocked();
 
             _clearBindingRecord(msg.sender);
         }
 
-        _nftBoundUser[nftContract][tokenId] = msg.sender;
-        nftBound[nftContract][tokenId] = true;
+        nftBoundUser[nftContract][tokenId] = msg.sender;
 
-        userBindings[msg.sender] =
-            UserBinding({ nftContract: nftContract, tokenId: tokenId, bindTime: block.timestamp, isBound: true });
+        userBindings[msg.sender] = UserBinding({
+            tokenId: tokenId, nftContract: nftContract, bindTime: uint64(block.timestamp), isBound: true
+        });
 
         emit NFTBound(msg.sender, nftContract, tokenId, contractTiers[nftContract]);
     }
@@ -239,9 +259,8 @@ contract NFTChecker is Pausable, Ownable {
         address nftContract = binding.nftContract;
         uint256 tokenId = binding.tokenId;
 
-        if (_nftBoundUser[nftContract][tokenId] == user) {
-            delete _nftBoundUser[nftContract][tokenId];
-            nftBound[nftContract][tokenId] = false;
+        if (nftBoundUser[nftContract][tokenId] == user) {
+            delete nftBoundUser[nftContract][tokenId];
         }
 
         delete userBindings[user];
@@ -327,7 +346,7 @@ contract NFTChecker is Pausable, Ownable {
     function getUserTier(address user) public view returns (uint8) {
         UserBinding memory binding = userBindings[user];
         if (!binding.isBound) return TIER_NONE;
-        if (_nftBoundUser[binding.nftContract][binding.tokenId] != user) return TIER_NONE;
+        if (nftBoundUser[binding.nftContract][binding.tokenId] != user) return TIER_NONE;
         if (!verifyOwnership(user, binding.nftContract, binding.tokenId)) return TIER_NONE;
         return contractTiers[binding.nftContract];
     }
@@ -340,6 +359,10 @@ contract NFTChecker is Pausable, Ownable {
     function isUserBound(address user) public view returns (bool) {
         return getUserTier(user) != TIER_NONE;
     }
+
+    // ============================================
+    // Configuration
+    // ============================================
 
     /**
      * @notice Updates the veCURLock contract address
@@ -356,15 +379,28 @@ contract NFTChecker is Pausable, Ownable {
         emit VeLockUpdated(address(0), _veLock);
     }
 
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
+    }
+
     // ============================================
     // Pause Functions
     // ============================================
 
     /**
-     * @notice Pauses NFT binding/unbinding operations
-     * @dev Only callable by contract owner
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 

@@ -3,7 +3,7 @@ pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "../interfaces/IsCUR.sol";
@@ -22,12 +22,14 @@ import "../interfaces/IIncentiveGauge.sol";
  * - Automatic injection threshold mechanism
  * - Emergency pause functionality
  */
-contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
+contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     IERC20 public immutable curToken;
     IsCUR public immutable sCURToken;
     ICURStaking public immutable curStaking;
     IIncentiveGauge public gauge;
+
+    address public guardian;
 
     uint256 public constant MIN_THRESHOLD = 100 * 1e18;
     uint256 public constant MAX_THRESHOLD = 1_000_000 * 1e18;
@@ -51,6 +53,8 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     event UnallocatedEmissionRecorded(uint256 amount);
     /// @notice Emitted when IncentiveGauge address is updated
     event GaugeUpdated(address indexed oldAddress, address indexed newAddress);
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     // ============================================
     // Errors
@@ -85,6 +89,15 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
      */
     modifier onlyGauge() {
         if (msg.sender != address(gauge)) revert Unauthorized();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -217,6 +230,18 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
         emit GaugeUpdated(address(0), _gauge);
     }
 
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
+    }
+
     // ============================================
     // View Functions
     // ============================================
@@ -234,10 +259,11 @@ contract RevenueRebatePool is Pausable, Ownable, ReentrancyGuard {
     // ============================================
 
     /**
-     * @notice Pauses the contract (emergency stop)
-     * @dev Only callable by contract owner
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 

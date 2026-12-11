@@ -17,6 +17,7 @@ import "@openzeppelin/contracts/utils/Pausable.sol";
  * - Batch whitelist addition
  * - Claim functionality for whitelisted users
  * - Each user can claim only once
+ * - Owner can withdraw unclaimed remaining tokens to prevent dead funds
  * - Pausable for emergency situations
  */
 contract Airdrop is Ownable, Pausable {
@@ -43,6 +44,8 @@ contract Airdrop is Ownable, Pausable {
     event RemoveFromWhitelist(address indexed user);
     /// @notice Emitted when CUR tokens are deposited into the contract
     event Deposited(uint256 amount);
+    /// @notice Emitted when the owner withdraws the remaining unclaimed tokens.
+    event RemainingWithdrawn(address indexed to, uint256 amount);
 
     // ============================================
     // Errors
@@ -155,6 +158,22 @@ contract Airdrop is Ownable, Pausable {
         if (amount == 0) revert ZeroAmount();
         curToken.safeTransferFrom(msg.sender, address(this), amount);
         emit Deposited(amount);
+    }
+
+    /**
+     * @notice Withdraws any remaining unclaimed tokens from the Airdrop contract.
+     * @dev Only callable by the Owner (Timelock). This prevents tokens from being
+     *      permanently locked in the contract if the whitelist size is smaller
+     *      than expected, or if users are removed from the whitelist before claiming.
+     * @param to The destination address to receive the remaining tokens (e.g., Treasury).
+     */
+    function withdrawRemaining(address to) external onlyOwner {
+        if (to == address(0)) revert ZeroAddress();
+        uint256 balance = curToken.balanceOf(address(this));
+        if (balance == 0) revert InsufficientBalance();
+
+        curToken.safeTransfer(to, balance);
+        emit RemainingWithdrawn(to, balance);
     }
 
     // ============================================

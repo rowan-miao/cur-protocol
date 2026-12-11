@@ -3,7 +3,7 @@ pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "../interfaces/IsCUR.sol";
 import "../interfaces/INFTChecker.sol";
 import "../interfaces/IIncentiveGauge.sol";
@@ -24,11 +24,13 @@ import "../interfaces/ICURStaking.sol";
  * - Notifies IncentiveGauge on lock/unlock to update user weight
  * - Lock-aware NFT unbinding: NFTChecker prevents unbinding while locked
  */
-contract veCURLock is Pausable, Ownable, ReentrancyGuard {
+contract veCURLock is Pausable, Ownable, ReentrancyGuardTransient {
     IsCUR public immutable sCURToken;
     INFTChecker public immutable nftChecker;
     IIncentiveGauge public incentiveGauge;
     ICURStaking public curStaking;
+
+    address public guardian;
 
     // ============================================
     // Constants
@@ -62,10 +64,9 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
     struct LockInfo {
         uint256 amount;
-        uint256 startTime;
-        uint256 endTime;
-        uint256 duration;
-        uint256 bonusFactor;
+        uint64 startTime;
+        uint64 endTime;
+        uint64 bonusFactor;
         bool isLocked;
     }
 
@@ -90,6 +91,8 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
     event CurStakingUpdated(address indexed oldAddress, address indexed newAddress);
     /// @notice Emitted when a user's lock is forcibly broken during emergency withdrawal
     event EmergencyUnlocked(address indexed user, uint256 amount);
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     // ============================================
     // Errors
@@ -128,6 +131,15 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
      */
     modifier onlyCurStaking() {
         if (msg.sender != address(curStaking)) revert Unauthorized();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -222,10 +234,9 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
 
         locks[msg.sender] = LockInfo({
             amount: depositedGauge,
-            startTime: block.timestamp,
-            endTime: block.timestamp + duration,
-            duration: duration,
-            bonusFactor: bonus,
+            startTime: uint64(block.timestamp),
+            endTime: uint64(block.timestamp + duration),
+            bonusFactor: uint64(bonus),
             isLocked: true
         });
 
@@ -287,8 +298,8 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         if (!lockInfo.isLocked) return 0;
         if (block.timestamp >= lockInfo.endTime) return 0;
 
-        uint256 remaining = lockInfo.endTime - block.timestamp;
-        uint256 totalTime = lockInfo.endTime - lockInfo.startTime;
+        uint256 remaining = uint256(lockInfo.endTime) - block.timestamp;
+        uint256 totalTime = uint256(lockInfo.endTime) - uint256(lockInfo.startTime);
 
         penalty = (lockInfo.amount * PENALTY_RATE * remaining) / totalTime / 10_000;
 
@@ -332,9 +343,9 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         LockInfo memory lockInfo = locks[user];
 
         if (!lockInfo.isLocked) return 0;
-        if (block.timestamp > lockInfo.endTime) return 0;
+        if (block.timestamp >= lockInfo.endTime) return 0;
 
-        return lockInfo.endTime - block.timestamp;
+        return uint256(lockInfo.endTime) - block.timestamp;
     }
 
     /**
@@ -346,7 +357,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         LockInfo memory lockInfo = locks[user];
         if (!lockInfo.isLocked) return PRECISION;
         if (block.timestamp >= lockInfo.endTime) return PRECISION;
-        return lockInfo.bonusFactor;
+        return uint256(lockInfo.bonusFactor);
     }
 
     /**
@@ -365,7 +376,7 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
     }
 
     // ============================================
-    // Admin Functions
+    // Configuration
     // ============================================
 
     /**
@@ -396,15 +407,28 @@ contract veCURLock is Pausable, Ownable, ReentrancyGuard {
         emit CurStakingUpdated(address(0), _curStaking);
     }
 
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
+    }
+
     // ============================================
     // Pause Functions
     // ============================================
 
     /**
-     * @notice Pauses the contract
-     * @dev Only callable by owner
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 

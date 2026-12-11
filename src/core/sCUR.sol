@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "../interfaces/IIncentiveGauge.sol";
 
@@ -19,12 +19,11 @@ import "../interfaces/IIncentiveGauge.sol";
  * @dev CURStaking can call: mint() and redeem()
  * @dev RevenueRebatePool can call: updateExchangeRate()
  */
-contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
+contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuardTransient {
     // ============================================
     // Immutable State
     // ============================================
     IERC20 public immutable CURToken;
-    address public CUR_STAKING;
     IIncentiveGauge public incentiveGauge;
 
     // ============================================
@@ -36,6 +35,8 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
     // ============================================
     // State Variables
     // ============================================
+    address public guardian;
+    address public CUR_STAKING;
     uint256 public currentExchangeRate;
     uint256 public totalUnderlying;
 
@@ -65,6 +66,9 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
 
     /// @notice Emitted when CURStaking address is updated
     event CurStakingUpdated(address indexed CURStaking);
+
+    /// @notice Emitted when the guardian address is updated.
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     /// @notice Emitted when sCUR is burned from the gauge as an early-unlock penalty
     event PenaltyBurned(address indexed gauge, uint256 sCURBurned, uint256 curAmount);
@@ -125,6 +129,15 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
      */
     modifier onlyGauge() {
         if (msg.sender != address(incentiveGauge)) revert Unauthorized();
+        _;
+    }
+
+    /**
+     * @notice Restricts function access to either the Guardian or the contract Owner (Timelock).
+     * @dev Used exclusively for emergency actions (like pausing), allowing the Guardian to bypass the Timelock delay.
+     */
+    modifier onlyGuardianOrOwner() {
+        if (msg.sender != guardian && msg.sender != owner()) revert Unauthorized();
         _;
     }
 
@@ -309,6 +322,10 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
         return currentExchangeRate;
     }
 
+    // ============================================
+    // Configuration
+    // ============================================
+
     /**
      * @notice Updates the IncentiveGauge contract address
      * @dev Only callable by contract owner
@@ -340,16 +357,28 @@ contract sCUR is ERC20, Pausable, Ownable, ReentrancyGuard {
         emit CurStakingUpdated(_curStaking);
     }
 
+    /**
+     * @notice Updates the Guardian address.
+     * @dev Only callable by the Owner (Timelock).
+     *      The Guardian is intended to be a highly responsive security multisig with the sole ability to pause the contract.
+     * @param _guardian The new Guardian address.
+     */
+    function setGuardian(address _guardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = _guardian;
+        emit GuardianUpdated(oldGuardian, _guardian);
+    }
+
     // ============================================
     // Pause Functions
     // ============================================
 
     /**
-     * @notice Pause the contract (emergency stop)
-     * @dev Only callable by contract owner.
-     *      When paused, mint is blocked. `redeem` and `transfer` remain unaffected.
+     * @notice Pauses the contract in case of an emergency.
+     * @dev Can be called instantly by the Guardian (multisig) or the Owner (Timelock).
+     *      This acts as a fast circuit breaker to halt deposits and normal operations.
      */
-    function pause() public onlyOwner {
+    function pause() public onlyGuardianOrOwner {
         _pause();
     }
 
