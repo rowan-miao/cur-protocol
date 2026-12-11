@@ -75,7 +75,7 @@ contract MockNFTChecker {
         contractTiers[nft] = tier;
     }
 
-    function verifyOwnership(address user, address nftContract, uint256 tokenId) external view returns (bool) {
+    function verifyOwnership(address user, address, uint256) external view returns (bool) {
         return userBindings[user].isBound;
     }
 
@@ -254,11 +254,9 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_30);
 
-        (uint256 amount, uint256 startTime, uint256 endTime, uint256 duration, uint256 bonusFactor, bool isLocked) =
-            veLock.locks(alice);
+        (uint256 amount, uint64 startTime, uint64 endTime, uint64 bonusFactor, bool isLocked) = veLock.locks(alice);
 
         assertEq(amount, gaugeBalance);
-        assertEq(duration, DURATION_30);
         assertEq(bonusFactor, BONUS_30);
         assertTrue(isLocked);
         assertEq(endTime, startTime + DURATION_30);
@@ -273,8 +271,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_90);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_90);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_90);
     }
 
@@ -285,8 +282,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_180);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_180);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_180);
     }
 
@@ -299,8 +295,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_365);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_365);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_365);
     }
 
@@ -313,8 +308,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_730);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_730);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_730);
     }
 
@@ -383,7 +377,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.unlock();
 
-        (,,,,, bool isLocked) = veLock.locks(alice);
+        (,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
         assertEq(veLock.totalLocked(), 0);
 
@@ -442,7 +436,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.earlyUnlock();
 
-        (,,,,, bool isLocked) = veLock.locks(alice);
+        (,,,, bool isLocked) = veLock.locks(alice);
 
         assertFalse(isLocked);
         assertEq(veLock.totalLocked(), beforeLocked - lockAmount);
@@ -567,7 +561,7 @@ contract veCURLockTest is Test {
 
         assertEq(penalty, expectedPenalty);
 
-        (,,,,, bool isLocked) = veLock.locks(alice);
+        (,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
         assertEq(veLock.totalLocked(), 0);
     }
@@ -794,6 +788,34 @@ contract veCURLockTest is Test {
         assertTrue(veLock.paused());
     }
 
+    function test_Guardian_CanPauseButCannotUnpause() public {
+        address alice = makeAddr("alice");
+        address bob = makeAddr("bob");
+
+        vm.prank(owner);
+        veLock.setGuardian(alice);
+
+        vm.prank(alice);
+        veLock.pause();
+        assertTrue(veLock.paused());
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        veLock.unpause();
+
+        vm.prank(owner);
+        veLock.unpause();
+        assertFalse(veLock.paused());
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(veCURLock.Unauthorized.selector));
+        veLock.pause();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
+        veLock.unpause();
+    }
+
     function test_Unpause_Success() public {
         vm.prank(owner);
         veLock.pause();
@@ -869,7 +891,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.unlock();
 
-        (,,,,, bool isLocked) = veLock.locks(alice);
+        (,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
     }
 
@@ -884,7 +906,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.earlyUnlock();
 
-        (,,,,, bool isLocked) = veLock.locks(alice);
+        (,,,, bool isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
     }
 
@@ -963,7 +985,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_30);
 
-        (uint256 amount,,,,,) = veLock.locks(alice);
+        (uint256 amount,,,,) = veLock.locks(alice);
         assertEq(amount, minAmount);
         assertEq(veLock.totalLocked(), minAmount);
     }
@@ -984,7 +1006,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_30);
 
-        (uint256 amount,,,,,) = veLock.locks(alice);
+        (uint256 amount,,,,) = veLock.locks(alice);
         assertEq(amount, largeAmount);
         assertEq(veLock.totalLocked(), largeAmount);
     }
@@ -998,8 +1020,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_365);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_365);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_365);
     }
 
@@ -1023,8 +1044,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_730);
 
-        (,,, uint256 duration, uint256 bonusFactor,) = veLock.locks(alice);
-        assertEq(duration, DURATION_730);
+        (,,, uint64 bonusFactor,) = veLock.locks(alice);
         assertEq(bonusFactor, BONUS_730);
     }
 
@@ -1044,8 +1064,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_90);
 
-        (,,, uint256 duration,, bool isLocked) = veLock.locks(alice);
-        assertEq(duration, DURATION_90);
+        (,,,, bool isLocked) = veLock.locks(alice);
         assertTrue(isLocked);
     }
 
@@ -1171,7 +1190,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.lock(DURATION_30);
 
-        (uint256 amount,,,,, bool isLocked) = veLock.locks(alice);
+        (uint256 amount,,,, bool isLocked) = veLock.locks(alice);
         assertEq(amount, gaugeAmount);
         assertTrue(isLocked);
 
@@ -1180,7 +1199,7 @@ contract veCURLockTest is Test {
         vm.prank(alice);
         veLock.unlock();
 
-        (,,,,, isLocked) = veLock.locks(alice);
+        (,,,, isLocked) = veLock.locks(alice);
         assertFalse(isLocked);
     }
 }

@@ -528,6 +528,34 @@ contract sCURTest is Test {
         assertTrue(sCur.paused());
     }
 
+    function test_Guardian_CanPauseButCannotUnpause() public {
+        address alice = makeAddr("alice");
+        address bob = makeAddr("bob");
+
+        vm.prank(owner);
+        sCur.setGuardian(alice);
+
+        vm.prank(alice);
+        sCur.pause();
+        assertTrue(sCur.paused());
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        sCur.unpause();
+
+        vm.prank(owner);
+        sCur.unpause();
+        assertFalse(sCur.paused());
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(CURStaking.Unauthorized.selector));
+        sCur.pause();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
+        sCur.unpause();
+    }
+
     function test_Unpause_Success() public {
         vm.prank(owner);
         sCur.pause();

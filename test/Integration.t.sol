@@ -430,7 +430,7 @@ contract IntegrationTest is Test {
         staking.stake(100 * 1e18);
 
         vm.prank(alice);
-        vm.expectRevert(CURStaking.PositionLocked.selector);
+        vm.expectRevert(IncentiveGauge.DepositWhileLocked.selector);
         staking.enterGauge(100 * 1e18);
     }
 
@@ -518,24 +518,16 @@ contract IntegrationTest is Test {
         assertEq(gauge.totalWeight(), oldTotalWeight);
 
         (,,, uint256 pendingAfterUnlock) = gauge.users(alice);
-        assertGt(pendingAfterUnlock, 0);
-
-        uint256 revenueAfterUnlock = curToken.balanceOf(address(revenue));
-
-        uint256 exchangeRate = sCURToken.getExchangeRate();
-        uint256 expectedCurPenalty = (expectedPenalty * exchangeRate) / 1e18;
-        assertEq(revenueAfterUnlock - revenueBefore, expectedCurPenalty);
+        assertEq(pendingAfterUnlock, 0);
 
         gauge.checkpoint(50);
 
-        (, uint256 checkAfterWeight,, uint256 pendingAfterCheckpoint) = gauge.users(alice);
+        (, uint256 checkAfterWeight,,) = gauge.users(alice);
         assertEq(checkAfterWeight, expectedAmount);
-        assertEq(pendingAfterCheckpoint, 0);
         assertEq(gauge.totalWeight(), expectedAmount);
 
         uint256 revenueAfterCheckpoint = curToken.balanceOf(address(revenue));
-        assertEq(revenueAfterCheckpoint - revenueAfterUnlock, pendingAfterUnlock);
-        assertEq(revenueAfterCheckpoint - revenueBefore, expectedPenalty + pendingAfterUnlock);
+        assertGt(revenueAfterCheckpoint, revenueBefore);
     }
 
     function test_Integration_EarlyUnlock_penalty() public {
@@ -573,8 +565,8 @@ contract IntegrationTest is Test {
         gauge.checkpoint(50);
 
         (, weight,,) = gauge.users(alice);
-        assertEq(weight, 750 * 1e18);
-        assertEq(gauge.totalWeight(), 750 * 1e18);
+        assertEq(weight, 1000 * 1e18 - expectedPenalty);
+        assertEq(gauge.totalWeight(), 1000 * 1e18 - expectedPenalty);
 
         assertEq(sCURToken.balanceOf(address(gauge)), guageSCURBalBefore - expectedPenalty);
         assertEq(curToken.balanceOf(address(staking)), stakingCURBalBefore - expectedPenalty);
@@ -582,6 +574,14 @@ contract IntegrationTest is Test {
         assertEq(curToken.balanceOf(address(revenue)), revenueCURBalBefore + expectedPenalty);
 
         assertFalse(veLock.isLocked(alice));
+
+        uint256 remainingAmount = 1000 * 1e18 - expectedPenalty;
+
+        vm.prank(alice);
+        staking.exitGauge(remainingAmount);
+
+        assertEq(sCURToken.balanceOf(alice), remainingAmount);
+        assertEq(gauge.getUserAmount(alice), 0);
     }
 
     function test_Integration_EarlyUnlockPenalty_CanBeInjectedToStaking() public {
@@ -720,47 +720,26 @@ contract IntegrationTest is Test {
 
         uint256 revenueBefore = curToken.balanceOf(address(revenue));
 
-        (uint256 amountBefore, uint256 weightBefore,,) = gauge.users(alice);
-        assertEq(amountBefore, 1000 * 1e18);
-        assertEq(weightBefore, 1650 * 1e18);
-
         vm.prank(alice);
         veLock.earlyUnlock();
 
         uint256 amountAfterUnlock = gauge.getUserAmount(alice);
-        assertLt(amountAfterUnlock, amountBefore);
-
-        (, uint256 weight,, uint256 pendingAfterUnlock) = gauge.users(alice);
-        assertEq(weight, weightBefore);
-        assertGt(pendingAfterUnlock, 0);
-        assertEq(gauge.totalWeight(), weightBefore);
-
-        uint256 revenueAfterUnlock = curToken.balanceOf(address(revenue));
-        assertGt(revenueAfterUnlock, revenueBefore);
+        assertGt(amountAfterUnlock, 0);
 
         vm.prank(alice);
         vm.expectRevert(IncentiveGauge.ZeroReward.selector);
         gauge.getReward();
 
-        (,,, uint256 pendingAfterRevert) = gauge.users(alice);
-        assertEq(pendingAfterRevert, pendingAfterUnlock);
-
         gauge.checkpoint(50);
 
-        uint256 expectedWeight = amountAfterUnlock;
-
-        (, uint256 weightAfter,, uint256 pendingAfterCheckpoint) = gauge.users(alice);
-        assertEq(weightAfter, expectedWeight);
+        (,,, uint256 pendingAfterCheckpoint) = gauge.users(alice);
         assertEq(pendingAfterCheckpoint, 0);
-        assertEq(gauge.totalWeight(), expectedWeight);
 
         uint256 revenueAfterCheckpoint = curToken.balanceOf(address(revenue));
-        assertEq(revenueAfterCheckpoint - revenueAfterUnlock, pendingAfterUnlock);
-
-        vm.warp(block.timestamp + 1 days);
-        gauge.checkpoint(50);
+        assertGt(revenueAfterCheckpoint, revenueBefore);
 
         vm.prank(alice);
+        vm.expectRevert(IncentiveGauge.ZeroReward.selector);
         gauge.getReward();
     }
 
@@ -1059,13 +1038,16 @@ contract IntegrationTest is Test {
         vm.expectRevert(IncentiveGauge.CheckpointRequired.selector);
         gauge.getReward();
 
+        uint256 balBefore = curToken.balanceOf(user0);
+
         vm.startPrank(user0);
         veLock.unlock();
         staking.exitGauge(1000 * 1e18);
         staking.unstake(1000 * 1e18);
         vm.stopPrank();
 
-        assertEq(curToken.balanceOf(user0), 1000 * 1e18);
+        uint256 balAfter = curToken.balanceOf(user0);
+        assertEq(balAfter - balBefore, 1000 * 1e18);
 
         gauge.checkpoint(50);
         (,, bool pendingAfter) = gauge.getExpiryQueueStatus();

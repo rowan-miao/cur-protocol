@@ -317,7 +317,7 @@ NFTChecker 管理可信 NFT 合约白名单。它通过动态校验用户的 NFT
 |---|---|---|
 | 绑定 NFT（`bindNFT(nftContract, tokenId)`） | 绑定 NFT 以获得锁仓档位权限 | NFT 在白名单中、用户当前真实持有该 NFT |
 | 解绑 NFT（`unbindNFT()`） | 解除自己的 NFT 绑定 | 已绑定、当前未处于锁仓状态 |
-| 转让 NFT（ERC721 转账 | 在二级市场或其他地址间转移 NFT | 协议不干涉转让。但转让后，原持有人的特权实时失效，新持有人可重新绑定接管。 |
+| 转让 NFT（ERC721 转账） | 在二级市场或其他地址间转移 NFT | 协议不干涉转让。但转让后，原持有人的特权实时失效，新持有人可重新绑定接管。 |
 
 
 #### 5.5.3 NFT 等级与权限
@@ -466,6 +466,11 @@ Airdrop 合约负责向白名单用户分发固定数量的 CUR 空投奖励，�
 | 可暂停 |	Owner 可暂停/恢复领取 |
 | 余额校验 |	合约余额不足时 revert InsufficientBalance |
 
+#### 5.7.7 空投剩余资金处置
+
+- 空投合约允许 Owner 随时提取合约中未发放的剩余 CUR（例如白名单人数不足，或用户被移出白名单的情况）。
+- 该操作用于防止 CUR 因缺乏提取通道而永久锁死。提取出的 CUR 可用于后续生态建设或返还协议金库。
+
 ---
 
 ## 6. 验收标准（Acceptance Criteria）
@@ -585,16 +590,6 @@ Scenario: 进入矿池数量为 0
   Given 用户 alice 已质押 1000 CUR
   When 用户 alice 调用 enterGauge(0)
   Then 交易回滚，错误 ZeroAmount
-
-Scenario: 进入矿池数量超过可用 sCUR
-  Given 用户 alice 已质押 1000 CUR
-  When 用户 alice 调用 enterGauge(1500)
-  Then 交易回滚，错误 InsufficientAmount
-
-Scenario: 用户锁仓期间进入矿池
-  Given 用户 alice 已锁仓 1000 sCUR 30 天
-  When 用户 alice 调用 enterGauge(100)
-  Then 交易回滚，错误 PositionLocked
 
 Scenario: 用户未授权 sCUR
   Given 用户 alice 已质押 1000 CUR
@@ -1517,7 +1512,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 为了防止这部分通胀被后续的投机者（如闪电贷用户）恶意狙击并独吞，协议采用以下机制：
 - 1. 当 `totalWeight == 0` 时，产生的奖励不会累加到 `rewardPerToken`，而是暂存于 `accumulatedIdleRewards`。
 - 2. 在任何用户触发质押、领取奖励或主动调用 `flushIdleRewards()` 时，这些闲置奖励将被100% 无条件转移至 `RevenueRebatePool`（协议收入反哺池）。
-- 3. 进入反哺池后，这笔 CUR 将直接计入反哺池的物理余额。Owner 或协议守护者可随时调用 `injectToSCUR`（或 `injectAll`），将池内所有余额作为真实收益注入 `CURStaking`。此举将直接提升 `sCUR` 的兑换率，最终惠及全网的 `sCUR` 持有者。
+- 3. 进入反哺池后，这笔 CUR 将直接计入反哺池的物理余额。Owner（Timelock）可随时调用 `injectToSCUR`（或 `injectAll`），将池内所有余额作为真实收益注入 `CURStaking`。此举将直接提升 `sCUR` 的兑换率，最终惠及全网的 `sCUR` 持有者（注：Guardian 不具备资金操作权限）。
 
 ----
 
@@ -1528,8 +1523,8 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | 要求 | 说明 |
 |---|---|
 | 防重入攻击 | 所有涉及外部调用的函数具备防重入能力 |
-| 权限控制 | 敏感操作（sCUR 铸币、业务合约暂停、参数调整）严格由 Owner 权限控制 |
-| 紧急暂停 | 异常时仅允许暂停业务逻辑（如质押、解锁、发奖），不冻结代币级转账，但允许用户紧急提取本金 |
+| 权限控制 | 敏感操作（如参数调整、合约升级）严格由 Owner（Timelock，3 天延迟）控制 |
+| 紧急暂停 | 引入独立的 Guardian（守护者）多签角色。Guardian 拥有即时 pause() 权限，可绕过时间锁快速熔断业务逻辑；解除暂停仍须由 Timelock 执行。 `CURToken` 不设暂停，转账永远畅通。 |
 | 防时间操纵 | 奖励分配基于累积模型，不依赖单次时间点 |
 | 防除零错误 | 所有除法运算确保分母非零 |
 
@@ -1537,9 +1532,9 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 
 | 要求 | 说明 |
 |---|---|
-| 可暂停 | 核心业务合约（`CURStaking`、`veCURLock`、`IncentiveGauge`）及凭证代币（`sCUR`）可被 Owner 暂停，暂停期间停止对应业务逻辑。`CURToken` 作为纯流通代币，不设暂停开关，转账永远畅通 |
+| 可暂停 | 核心业务合约（`CURStaking`、`veCURLock`、`IncentiveGauge`）及凭证代币（`sCUR`）可被 Owner 暂停，暂停期间停止对应业务逻辑。Guardian 与 Owner（Timelock）均有权执行暂停。 |
 | 紧急提取 | 任一核心合约处于暂停状态时，系统自动进入紧急模式，允许用户通过 `emergencyWithdraw` 提取本金 |
-| 多签控制 | 关键权限由多签钱包 + Timelock 控制 |
+| 多签控制 | 关键权限由 Timelock（3天延迟）控制；`Guardian` 仅拥有熔断权限（暂停），无权解除暂停、修改参数或转移资产。 |
 
 **紧急提取规则**：
 
@@ -1598,8 +1593,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | `CannotRemoveStaking` | 尝试移除 CURStaking 的 minter 权限 | `revert` |
 | `InvalidTier` | NFT 等级无效 | `revert` |
 | `NotWhitelisted` | NFT 合约未在白名单中 | `revert` |
-| `UserAlreadyBound` | 用户已绑定 NFT，无法再次绑定 | `revert`|
-| `NFTAlreadyBound` | NFT 已被其他用户绑定 | `revert` |
+| `UserAlreadyBound` | 用户试图绑定新 NFT，但其名下已存在一个当前有效的绑定记录 | `revert`|
 | `NotOwner` | 调用者不是 NFT 持有者 | `revert` |
 | `BelowThreshold` | 收入低于注入阈值 | `revert` |
 | `NoSCURSupply` | sCUR 总供应量为 0，无法注入 | `revert` |
@@ -1634,6 +1628,7 @@ curToken.safeTransfer(address(revenueRebatePool), pendingReward);
 | `InvalidPosition` | 操作目标仓位无效或已关闭 | `revert` |
 | `LockAlreadyActive` | 仓位已有加成权重，不能重复锁仓 | `revert` |
 | `BoostAlreadyEnded` | 仓位加成已结束，不能再提前解锁 | `revert` |
+| `WithdrawWhileLocked` | 在 withdraw 函数中，如果用户处于锁仓状态且尝试直接调用 Gauge 层提现（注：普通用户经过 Staking 层时会被 PositionLocked 拦截，此错误主要面向外部集成者） | `revert` |
 
 
 ### 9.2 数值边界

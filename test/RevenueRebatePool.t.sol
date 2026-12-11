@@ -24,7 +24,7 @@ contract MockIncentiveGauge {
         sCURToken.transfer(user, amount);
     }
 
-    function getUserAmount(address user) external view returns (uint256) {
+    function getUserAmount(address) external pure returns (uint256) {
         return 0;
     }
 
@@ -490,6 +490,34 @@ contract RevenueRebatePoolTest is Test {
         assertTrue(revenue.paused());
     }
 
+    function test_Guardian_CanPauseButCannotUnpause() public {
+        address alice = makeAddr("alice");
+        address bob = makeAddr("bob");
+
+        vm.prank(owner);
+        revenue.setGuardian(alice);
+
+        vm.prank(alice);
+        revenue.pause();
+        assertTrue(revenue.paused());
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        revenue.unpause();
+
+        vm.prank(owner);
+        revenue.unpause();
+        assertFalse(revenue.paused());
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(RevenueRebatePool.Unauthorized.selector));
+        revenue.pause();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
+        revenue.unpause();
+    }
+
     function test_unpause_Success() public {
         vm.prank(owner);
         revenue.pause();
@@ -525,8 +553,6 @@ contract RevenueRebatePoolTest is Test {
     }
 
     function test_InjectToSCUR_WhenPaused() public {
-        uint256 depositAmount = 1000 * 1e18;
-
         vm.prank(owner);
         revenue.pause();
 

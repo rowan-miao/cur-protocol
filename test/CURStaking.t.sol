@@ -409,30 +409,10 @@ contract CURStakingTest is Test {
         assertEq(sCURToken.balanceOf(alice), 500 * 1e18);
     }
 
-    function test_EnterGauge_InsufficientAmount() public {
-        vm.prank(alice);
-        staking.stake(500 * 1e18);
-
-        vm.prank(alice);
-        vm.expectRevert(CURStaking.InsufficientAmount.selector);
-        staking.enterGauge(600 * 1e18);
-    }
-
     function test_EnterGauge_ZeroAmount() public {
         vm.prank(alice);
         vm.expectRevert(CURStaking.ZeroAmount.selector);
         staking.enterGauge(0);
-    }
-
-    function test_EnterGauge_WhenLocked() public {
-        vm.prank(alice);
-        staking.stake(1000 * 1e18);
-
-        veLock.setLocked(alice, true);
-
-        vm.prank(alice);
-        vm.expectRevert(CURStaking.PositionLocked.selector);
-        staking.enterGauge(1000 * 1e18);
     }
 
     function test_EnterGauge_Event() public {
@@ -705,11 +685,42 @@ contract CURStakingTest is Test {
     // Pause Tests
     // ============================================
 
-    function test_Pause() public {
+    function test_Pause_BlocksOperations() public {
         vm.prank(owner);
         staking.pause();
-
         assertTrue(staking.paused());
+
+        vm.prank(alice);
+        vm.expectRevert();
+        staking.stake(100 * 1e18);
+    }
+
+    function test_Guardian_CanPauseButCannotUnpause() public {
+        address alice = makeAddr("alice");
+        address bob = makeAddr("bob");
+
+        vm.prank(owner);
+        staking.setGuardian(alice);
+
+        vm.prank(alice);
+        staking.pause();
+        assertTrue(staking.paused());
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        staking.unpause();
+
+        vm.prank(owner);
+        staking.unpause();
+        assertFalse(staking.paused());
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(CURStaking.Unauthorized.selector));
+        staking.pause();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
+        staking.unpause();
     }
 
     function test_Unpause() public {

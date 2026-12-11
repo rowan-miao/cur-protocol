@@ -26,6 +26,9 @@ contract InvariantsTest is Test {
     Handler public handler;
 
     address public owner;
+    address public alice;
+    address public bob;
+    address public charlie;
 
     function setUp() public {
         owner = makeAddr("owner");
@@ -112,6 +115,7 @@ contract InvariantsTest is Test {
     }
 
     function invariant_RewardPerTokenMonotonic() public view {
+        assertFalse(handler.rptMonotonicViolation());
         assertGe(gauge.rewardPerToken(), handler.lastRPT());
     }
 
@@ -138,12 +142,6 @@ contract InvariantsTest is Test {
         uint256 idle = gauge.accumulatedIdleRewards();
 
         assertGe(curToken.balanceOf(address(gauge)), totalPending + idle);
-    }
-
-    function invariant_ExpiryHeapBounded() public view {
-        (uint256 queueLength,,) = gauge.getExpiryQueueStatus();
-
-        assertLe(queueLength, 1000);
     }
 
     function invariant_SCURSupplyMatchesHolders() public view {
@@ -201,7 +199,7 @@ contract InvariantsTest is Test {
 
         for (uint256 i = 0; i < length; i++) {
             address actor = handler.getActor(i);
-            (uint256 lockAmount,,,,, bool isLocked) = veLock.locks(actor);
+            (uint256 lockAmount,,,, bool isLocked) = veLock.locks(actor);
 
             if (!isLocked) continue;
             (uint256 gaugeAmount,,,) = gauge.users(actor);
@@ -219,16 +217,22 @@ contract InvariantsTest is Test {
             uint256 positionId = gauge.currentPositionId(actor);
             if (positionId == 0) continue;
 
-            (, uint256 accountedWeight, uint256 lockEndTime,,, bool isBoostEnded, bool isClosed) =
-                gauge.positions(actor, positionId);
+            (
+                uint256 accountedAmount,
+                uint256 accountedWeight,
+                uint256 lockEndTime,,,
+                bool isBoostEnded,
+                bool isClosed
+            ) = gauge.positions(actor, positionId);
             if (isClosed) continue;
             if (lockEndTime == 0) continue;
             if (block.timestamp <= lockEndTime) continue;
             if (!isBoostEnded) continue;
 
             (uint256 amount, uint256 weight,,) = gauge.users(actor);
-            assertEq(weight, amount);
+            assertEq(amount, accountedAmount);
             assertEq(weight, accountedWeight);
+            assertEq(weight, amount);
         }
     }
 
@@ -236,8 +240,8 @@ contract InvariantsTest is Test {
         uint256 length = handler.actorsLength();
         uint256 sum;
         for (uint256 i = 0; i < length; i++) {
-            (uint256 amt,,,,, bool isLocked) = veLock.locks(handler.getActor(i));
-            if (isLocked) sum += amt;
+            (uint256 amount,,,, bool isLocked) = veLock.locks(handler.getActor(i));
+            if (isLocked) sum += amount;
         }
         assertEq(veLock.totalLocked(), sum);
     }

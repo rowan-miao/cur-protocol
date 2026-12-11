@@ -32,9 +32,24 @@ contract Handler is Test {
 
     address public owner;
     uint256 public lastRPT;
+    bool public rptMonotonicViolation;
 
     address[] public actors;
     uint256 private nextTokenId = 1;
+
+    modifier trackRPT() {
+        uint256 rptBefore = gauge.rewardPerToken();
+        _;
+        uint256 rptAfter = gauge.rewardPerToken();
+
+        if (rptAfter < rptBefore || rptAfter < lastRPT) {
+            rptMonotonicViolation = true;
+        }
+
+        if (rptAfter > lastRPT) {
+            lastRPT = rptAfter;
+        }
+    }
 
     constructor(
         CURToken _cur,
@@ -62,9 +77,11 @@ contract Handler is Test {
         actors.push(makeAddr("actor1"));
         actors.push(makeAddr("actor2"));
         actors.push(makeAddr("actor3"));
+
+        lastRPT = gauge.rewardPerToken();
     }
 
-    function stake(uint256 actorSeed, uint256 amount) external {
+    function stake(uint256 actorSeed, uint256 amount) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         amount = bound(amount, 1e12, 1000 * 1e18);
 
@@ -75,7 +92,7 @@ contract Handler is Test {
         vm.stopPrank();
     }
 
-    function unstake(uint256 actorSeed, uint256 amount) external {
+    function unstake(uint256 actorSeed, uint256 amount) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         uint256 balance = sCURToken.balanceOf(actor);
         if (balance == 0) return;
@@ -93,7 +110,7 @@ contract Handler is Test {
         staking.unstake(amount);
     }
 
-    function enterGauge(uint256 actorSeed, uint256 amount) external {
+    function enterGauge(uint256 actorSeed, uint256 amount) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         uint256 balance = sCURToken.balanceOf(actor);
         if (balance == 0) return;
@@ -109,7 +126,7 @@ contract Handler is Test {
         vm.stopPrank();
     }
 
-    function exitGauge(uint256 actorSeed, uint256 amount) external {
+    function exitGauge(uint256 actorSeed, uint256 amount) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (veLock.isLocked(actor)) return;
 
@@ -121,7 +138,7 @@ contract Handler is Test {
         staking.exitGauge(amount);
     }
 
-    function lock(uint256 actorSeed, uint256 durationIdx) external {
+    function lock(uint256 actorSeed, uint256 durationIdx) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (veLock.isLocked(actor)) return;
         if (gauge.getUserAmount(actor) == 0) return;
@@ -141,27 +158,27 @@ contract Handler is Test {
         veLock.lock(duration);
     }
 
-    function unlock(uint256 actorSeed) external {
+    function unlock(uint256 actorSeed) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (!veLock.isLocked(actor)) return;
-        (,, uint256 endTime,,,) = veLock.locks(actor);
+        (,, uint64 endTime,,) = veLock.locks(actor);
         if (block.timestamp < endTime) return;
 
         vm.prank(actor);
         veLock.unlock();
     }
 
-    function earlyUnlock(uint256 actorSeed) external {
+    function earlyUnlock(uint256 actorSeed) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (!veLock.isLocked(actor)) return;
-        (,, uint256 endTime,,,) = veLock.locks(actor);
+        (,, uint64 endTime,,) = veLock.locks(actor);
         if (block.timestamp >= endTime) return;
 
         vm.prank(actor);
         veLock.earlyUnlock();
     }
 
-    function getReward(uint256 actorSeed) external {
+    function getReward(uint256 actorSeed) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (gauge.paused()) return;
         if (gauge.getUserAmount(actor) == 0) return;
@@ -210,7 +227,7 @@ contract Handler is Test {
         revenue.injectToSCUR(amount);
     }
 
-    function warp(uint256 seconds_) external {
+    function warp(uint256 seconds_) external trackRPT {
         seconds_ = bound(seconds_, 1 hours, 30 days);
         vm.warp(block.timestamp + seconds_);
     }
@@ -223,12 +240,12 @@ contract Handler is Test {
         return actors[i];
     }
 
-    function checkpoint(uint256 maxSteps) external {
+    function checkpoint(uint256 maxSteps) external trackRPT {
         maxSteps = bound(maxSteps, 1, 50);
         gauge.checkpoint(maxSteps);
     }
 
-    function emergencyWithdraw(uint256 actorSeed) external {
+    function emergencyWithdraw(uint256 actorSeed) external trackRPT {
         address actor = actors[actorSeed % actors.length];
         if (gauge.getUserAmount(actor) == 0) return;
 
@@ -242,14 +259,10 @@ contract Handler is Test {
         staking.unpause();
     }
 
-    function flushIdleRewards() external {
+    function flushIdleRewards() external trackRPT {
         if (gauge.paused()) return;
         if (gauge.accumulatedIdleRewards() == 0) return;
 
         gauge.flushIdleRewards();
-    }
-
-    function _snapshotRPT() internal {
-        lastRPT = gauge.rewardPerToken();
     }
 }

@@ -532,7 +532,7 @@ contract IncentiveGaugeTest is Test {
         veLock.earlyUnlock(alice, penalty);
 
         assertEq(mockCurStake.lastUser(), alice);
-        assertEq(mockCurStake.lastPenalty(), penalty);
+        assertEq(mockCurStake.lastPenalty(), expectedCurPenalty);
         assertEq(mockCurStake.callCount(), 1);
 
         (uint256 userAmount, uint256 userWeight,,) = gauge.users(alice);
@@ -542,6 +542,7 @@ contract IncentiveGaugeTest is Test {
         uint256 positionId = gauge.currentPositionId(alice);
         (uint256 accountedAmount, uint256 accountedWeight,,,, bool isBoostEnded, bool isClosed) =
             gauge.positions(alice, positionId);
+
         assertEq(accountedAmount, amount);
         assertEq(accountedWeight, 2000 * 1e18);
         assertFalse(isBoostEnded);
@@ -910,6 +911,7 @@ contract IncentiveGaugeTest is Test {
         (, uint256 bobWeight,,) = gauge.users(bob);
         (, uint256 charlieWeight,,) = gauge.users(charlie);
 
+        assertEq(aliceWeight, amount);
         assertEq(bobWeight, amount * 2);
         assertEq(charlieWeight, amount * 2);
         assertEq(gauge.totalWeight(), amount * 5);
@@ -1049,6 +1051,34 @@ contract IncentiveGaugeTest is Test {
         gauge.pause();
 
         assertTrue(gauge.paused());
+    }
+
+    function test_Guardian_CanPauseButCannotUnpause() public {
+        address alice = makeAddr("alice");
+        address bob = makeAddr("bob");
+
+        vm.prank(owner);
+        gauge.setGuardian(alice);
+
+        vm.prank(alice);
+        gauge.pause();
+        assertTrue(gauge.paused());
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        gauge.unpause();
+
+        vm.prank(owner);
+        gauge.unpause();
+        assertFalse(gauge.paused());
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IncentiveGauge.Unauthorized.selector));
+        gauge.pause();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
+        gauge.unpause();
     }
 
     function test_Unpause_Success() public {
