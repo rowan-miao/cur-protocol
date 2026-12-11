@@ -34,12 +34,15 @@ contract DeployScript is Script {
 
         address deployer = vm.addr(deployerPrivateKey);
         address multisig = vm.envAddress("MULTISIG");
+        address guardianMultisig = vm.envAddress("GUARDIAN_ADDRESS");
 
         address team = vm.envAddress("TEAM_ADDRESS");
         address eco = vm.envAddress("ECO_ADDRESS");
         address treasury = vm.envAddress("TREASURY_ADDRESS");
 
         require(multisig != address(0), "MULTISIG is zero");
+        require(guardianMultisig != address(0), "GUARDIAN_ADDRESS is zero");
+        require(multisig != guardianMultisig, "Guardian should differ from Multisig");
         require(team != address(0), "TEAM_ADDRESS is zero");
         require(eco != address(0), "ECO_ADDRESS is zero");
         require(treasury != address(0), "TREASURY_ADDRESS is zero");
@@ -94,21 +97,29 @@ contract DeployScript is Script {
 
         sCURToken.setIncentiveGauge(address(gauge));
         sCURToken.setCurStaking(address(staking));
+        sCURToken.setGuardian(guardianMultisig);
         console.log("sCUR dependencies set");
 
         nftChecker.setVeLock(address(veLock));
+        nftChecker.setGuardian(guardianMultisig);
         console.log("NFTChecker dependencies set");
 
         staking.setGauge(address(gauge));
         staking.setVeLock(address(veLock));
         staking.setRevenueRebatePool(address(revenue));
+        staking.setGuardian(guardianMultisig);
         console.log("CURStaking dependencies set");
 
         veLock.setIncentiveGauge(address(gauge));
         veLock.setCurStaking(address(staking));
+        veLock.setGuardian(guardianMultisig);
         console.log("veCURLock dependencies set");
 
+        gauge.setGuardian(guardianMultisig);
+        console.log("IncentiveGauge dependencies set");
+
         revenue.setGauge(address(gauge));
+        revenue.setGuardian(guardianMultisig);
         console.log("RevenueRebatePool dependencies set");
 
         // =========================================================
